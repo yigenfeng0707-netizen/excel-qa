@@ -77,6 +77,23 @@ function buildSuggest(){
   items.slice(0,4).forEach(t=>{const b=document.createElement('button');b.textContent=t;b.onclick=()=>{$('question').value=t;ask()};box.appendChild(b)});
 }
 
+// 全表列统计：数值列给最值/总和/均值/非空数，文本列给不同值数量。
+// 目的：即使样例行被截断，模型的统计类回答也能基于全数据。
+function columnStats(rows){
+  const header=rows[0],body=rows.slice(1);
+  return header.map((h,i)=>{
+    const vals=body.map(r=>r[i]).filter(v=>v!==''&&v!=null);
+    const nums=vals.map(v=>typeof v==='number'?v:Number(v)).filter(n=>Number.isFinite(n));
+    const isNumeric=nums.length>0&&nums.length>=vals.length*0.8;
+    if(isNumeric){
+      const sum=nums.reduce((a,b)=>a+b,0);
+      return `| ${String(h).replace(/\|/g,'\\|')} | 数值 | ${nums.length}/${body.length} | 最小 ${Math.min(...nums)} · 最大 ${Math.max(...nums)} · 总和 ${Math.round(sum*100)/100} · 平均 ${Math.round(sum/nums.length*100)/100} |`;
+    }
+    const distinct=new Set(vals.map(String)).size;
+    return `| ${String(h).replace(/\|/g,'\\|')} | 文本 | ${vals.length}/${body.length} | ${distinct} 个不同值 |`;
+  }).join('\n');
+}
+
 function toMarkdown(){
   const{rows}=tableData;
   const header=rows[0],body=rows.slice(1);
@@ -88,8 +105,11 @@ function toMarkdown(){
     if(used+line.length+1>BUDGET)break;
     md.push(line);used+=line.length+1;kept++;
   }
-  if(body.length>kept)md.push(`\n（注：表格共 ${body.length} 行，为节省篇幅仅展示前 ${kept} 行样例，请基于这些样例和字段语义回答）`);
-  return md.join('\n');
+  const stats=columnStats(rows);
+  let out=md.join('\n');
+  if(body.length>kept)out+=`\n\n（注：表格共 ${body.length} 行，为节省篇幅仅展示前 ${kept} 行样例；下方的「全表统计」基于全部 ${body.length} 行计算，统计类问题请以它为准）`;
+  out+=`\n\n## 全表统计（基于全部 ${body.length} 行）\n| 列 | 类型 | 非空 | 统计 |\n| --- | --- | --- | --- |\n${stats}`;
+  return out;
 }
 
 async function ask(){
@@ -106,7 +126,8 @@ async function ask(){
 2. 如果数据不足以回答，明确说"根据现有数据无法回答"并说明缺什么。
 3. 回答简洁、直接，先给结论，必要时附具体数值。
 4. 涉及排序/统计时，列出具体结果。
-5. 如果只展示了部分样例行，基于样例作答并说明"基于展示的样例数据"。`;
+5. 表格末尾附有「全表统计」区（基于全部行计算）：求和/平均值/最值/计数类问题一律以它为准，不要只靠样例行重新算。
+6. 如果只展示了部分样例行，其它细节问题基于样例作答并说明"基于展示的样例数据"。`;
   const userMsg=`表格数据：\n${toMarkdown()}\n\n问题：${q}`;
   const render=reply=>{ans.innerHTML=`<div class="meta">问：${escapeHtml(q)}</div>${escapeHtml(reply)}`};
   try{

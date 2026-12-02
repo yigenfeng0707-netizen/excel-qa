@@ -49,7 +49,7 @@ function installFakeXlsx(sheets) {
 function loadApp(els) {
   // 追加导出钩子，取到 app.js 内部函数与状态
   // eslint-disable-next-line no-eval
-  eval(APP_JS + '\n;globalThis.__app={tableData:()=>tableData,ask,toMarkdown};');
+  eval(APP_JS + '\n;globalThis.__app={tableData:()=>tableData,ask,toMarkdown,columnStats};');
   return globalThis.__app;
 }
 
@@ -99,7 +99,7 @@ test('单工作表：不渲染选择器，仍显示工作表名', async t => {
 
 // ---- toMarkdown 字符预算 ----
 
-test('toMarkdown：小表全量发送且无注行', async t => {
+test('toMarkdown：小表全量发送，无注行但含全表统计', async t => {
   const els = makeEnv();
   installFakeXlsx({ Data: [['产品', '销量'], ['苹果', 12]] });
   const app = loadApp(els);
@@ -107,7 +107,8 @@ test('toMarkdown：小表全量发送且无注行', async t => {
   uploadFile(els);
   const md = app.toMarkdown();
   assert.ok(!md.includes('注：'), '小表不应有注行');
-  assert.strictEqual(md.split('\n').length, 3, '表头 2 行 + 数据 1 行');
+  assert.ok(md.includes('## 全表统计（基于全部 1 行）'), '应附全表统计');
+  assert.ok(md.includes('总和 12'), '统计区应含数值列总和');
 });
 
 test('toMarkdown：大表按字符预算截断，注行说明保留行数', async t => {
@@ -119,12 +120,55 @@ test('toMarkdown：大表按字符预算截断，注行说明保留行数', asyn
   t.after(() => { delete globalThis.__app; });
   uploadFile(els);
   const md = app.toMarkdown();
-  const dataLines = md.split('\n').filter(l => l.startsWith('|')).length - 2;
-  assert.ok(md.length <= 8200, '总字符应不超预算');
-  const note = md.match(/仅展示前 (\d+) 行样例/);
+  const [dataPart] = md.split('\n\n## 全表统计');
+  const dataLines = dataPart.split('\n').filter(l => l.startsWith('|')).length - 2;
+  assert.ok(dataPart.length <= 8100, '样例数据应贴近字符预算（含注行）');
+  const note = dataPart.match(/仅展示前 (\d+) 行样例/);
   assert.ok(note, '应含注行');
   assert.strictEqual(Number(note[1]), dataLines, '注行行数与实际保留行数一致');
-  assert.ok(md.includes('共 1000 行'));
+  assert.ok(md.includes('基于全部 1000 行'));
+});
+
+// ---- columnStats：全表统计正确性 ----
+
+test('columnStats：数值列最值/总和/均值/非空计数，字符串数字可识别', async t => {
+  const els = makeEnv();
+  installFakeXlsx({ Data: [['产品', '销量'], ['苹果', 12], ['香蕉', 7.5], ['梨', '9'], ['橘子', '']] });
+  const app = loadApp(els);
+  t.after(() => { delete globalThis.__app; });
+  uploadFile(els);
+  const stats = app.columnStats(globalThis.__app.tableData().rows);
+  const sales = stats.split('\n')[1];
+  assert.ok(sales.startsWith('| 销量 | 数值 |'), '应识别为数值列');
+  assert.ok(sales.includes('最小 7.5'), '最小值');
+  assert.ok(sales.includes('最大 12'), '最大值');
+  assert.ok(sales.includes('总和 28.5'), '总和应含字符串数字 9');
+  assert.ok(sales.includes('平均 9.5'), '平均值应按 3 个有效值计算');
+  assert.ok(sales.includes('3/4'), '非空应为 3/4');
+});
+
+test('columnStats：文本列给出不同值数量', async t => {
+  const els = makeEnv();
+  installFakeXlsx({ Data: [['产品', '销量'], ['苹果', 1], ['苹果', 2], ['香蕉', 3]] });
+  const app = loadApp(els);
+  t.after(() => { delete globalThis.__app; });
+  uploadFile(els);
+  const stats = app.columnStats(globalThis.__app.tableData().rows);
+  const product = stats.split('\n')[0];
+  assert.ok(product.startsWith('| 产品 | 文本 |'), '应识别为文本列');
+  assert.ok(product.includes('2 个不同值'), '苹果×2 + 香蕉 = 2 个不同值');
+});
+
+test('columnStats：全表求和在大表上正确（截断样例的答案不再错）', async t => {
+  const els = makeEnv();
+  const total = Array.from({ length: 1000 }, (_, i) => i + 1).reduce((a, b) => a + b, 0); // 500500
+  installFakeXlsx({ Data: [['序号', '销量'], ...Array.from({ length: 1000 }, (_, i) => ['p' + i, (i + 1)])] });
+  const app = loadApp(els);
+  t.after(() => { delete globalThis.__app; });
+  uploadFile(els);
+  const md = app.toMarkdown();
+  assert.ok(md.includes('总和 ' + total), `全表统计总和应为 ${total}（而非截断样例的部分和）`);
+  assert.ok(md.includes('基于全部 1000 行'));
 });
 
 // ---- ask() 流式解析 ----
