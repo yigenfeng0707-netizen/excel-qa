@@ -147,6 +147,32 @@ test('columnStats：数值列最值/总和/均值/非空计数，字符串数字
   assert.ok(sales.includes('3/4'), '非空应为 3/4');
 });
 
+test('columnStats：top-3 极值带标签，且基于全表而非截断样例', async t => {
+  const els = makeEnv();
+  // 苹果(999) 是全表最高，但样例行只会带前 ~350 行 → 验证 top-3 仍来自全表
+  const rows = [['产品', '销量'], ...Array.from({ length: 500 }, (_, i) => [i === 42 ? '苹果' : 'p' + i, i === 42 ? 999 : i])];
+  installFakeXlsx({ Data: rows });
+  const app = loadApp(els);
+  t.after(() => { delete globalThis.__app; });
+  uploadFile(els);
+  const stats = app.columnStats(globalThis.__app.tableData().rows);
+  const sales = stats.split('\n')[1];
+  assert.ok(sales.includes('最高:苹果(999)'), 'top-1 应是全表最大值及其标签');
+  assert.ok(sales.includes('p499(499)'), 'top-3 应基于全部 500 行');
+  assert.ok(!sales.includes('(第'), '有标签列时不应回退行号');
+});
+
+test('columnStats：无文本列时 top-3 回退行号', async t => {
+  const els = makeEnv();
+  installFakeXlsx({ Data: [['序号', '销量'], [1, 30], [2, 20], [3, 10]] });
+  const app = loadApp(els);
+  t.after(() => { delete globalThis.__app; });
+  uploadFile(els);
+  const stats = app.columnStats(globalThis.__app.tableData().rows);
+  const sales = stats.split('\n')[1];
+  assert.ok(sales.includes('最高:(第1行)(30)'), '无文本列时应以行号做标签');
+});
+
 test('columnStats：文本列给出不同值数量', async t => {
   const els = makeEnv();
   installFakeXlsx({ Data: [['产品', '销量'], ['苹果', 1], ['苹果', 2], ['香蕉', 3]] });

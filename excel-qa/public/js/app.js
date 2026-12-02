@@ -77,20 +77,30 @@ function buildSuggest(){
   items.slice(0,4).forEach(t=>{const b=document.createElement('button');b.textContent=t;b.onclick=()=>{$('question').value=t;ask()};box.appendChild(b)});
 }
 
-// 全表列统计：数值列给最值/总和/均值/非空数，文本列给不同值数量。
-// 目的：即使样例行被截断，模型的统计类回答也能基于全数据。
+// 全表列统计：数值列给最值/总和/均值/非空数与 top-3 行，文本列给不同值数量。
+// 目的：即使样例行被截断，模型的统计与排名类回答也能基于全数据。
 function columnStats(rows){
   const header=rows[0],body=rows.slice(1);
-  return header.map((h,i)=>{
+  const types=header.map((h,i)=>{
     const vals=body.map(r=>r[i]).filter(v=>v!==''&&v!=null);
     const nums=vals.map(v=>typeof v==='number'?v:Number(v)).filter(n=>Number.isFinite(n));
-    const isNumeric=nums.length>0&&nums.length>=vals.length*0.8;
-    if(isNumeric){
-      const sum=nums.reduce((a,b)=>a+b,0);
-      return `| ${String(h).replace(/\|/g,'\\|')} | 数值 | ${nums.length}/${body.length} | 最小 ${Math.min(...nums)} · 最大 ${Math.max(...nums)} · 总和 ${Math.round(sum*100)/100} · 平均 ${Math.round(sum/nums.length*100)/100} |`;
+    return nums.length>0&&nums.length>=vals.length*0.8?'num':'text';
+  });
+  const labelCol=types.findIndex(t=>t==='text'); // 用第一个文本列做极值标签
+  return header.map((h,i)=>{
+    const cell=`| ${String(h).replace(/\|/g,'\\|')} |`;
+    const nonEmpty=body.filter(r=>r[i]!==''&&r[i]!=null);
+    if(types[i]!=='num'){
+      const distinct=new Set(nonEmpty.map(r=>String(r[i]))).size;
+      return `${cell} 文本 | ${nonEmpty.length}/${body.length} | ${distinct} 个不同值 |`;
     }
-    const distinct=new Set(vals.map(String)).size;
-    return `| ${String(h).replace(/\|/g,'\\|')} | 文本 | ${vals.length}/${body.length} | ${distinct} 个不同值 |`;
+    const rowsWith=nonEmpty.map(r=>[typeof r[i]==='number'?r[i]:Number(r[i]),r]).filter(([n])=>Number.isFinite(n));
+    const nums=rowsWith.map(([n])=>n);
+    const sum=nums.reduce((a,b)=>a+b,0);
+    // top-3 极值：降序取前三，标签取 labelCol（缺省回退行号）
+    const top=[...rowsWith].sort((a,b)=>b[0]-a[0]).slice(0,3)
+      .map(([n,r])=>`${labelCol>=0&&r[labelCol]!==''&&r[labelCol]!=null?String(r[labelCol]):'(第'+(body.indexOf(r)+1)+'行)'}(${n})`).join('，');
+    return `${cell} 数值 | ${nums.length}/${body.length} | 最小 ${Math.min(...nums)} · 最大 ${Math.max(...nums)} · 总和 ${Math.round(sum*100)/100} · 平均 ${Math.round(sum/nums.length*100)/100} · 最高:${top} |`;
   }).join('\n');
 }
 
@@ -126,7 +136,7 @@ async function ask(){
 2. 如果数据不足以回答，明确说"根据现有数据无法回答"并说明缺什么。
 3. 回答简洁、直接，先给结论，必要时附具体数值。
 4. 涉及排序/统计时，列出具体结果。
-5. 表格末尾附有「全表统计」区（基于全部行计算）：求和/平均值/最值/计数类问题一律以它为准，不要只靠样例行重新算。
+5. 表格末尾附有「全表统计」区（基于全部行计算）：求和/平均值/最值/计数类问题一律以它为准；"哪个最高/排前几"的问题用每列标注的「最高」行（标签(值)），不要只靠样例行重新排序。
 6. 如果只展示了部分样例行，其它细节问题基于样例作答并说明"基于展示的样例数据"。`;
   const userMsg=`表格数据：\n${toMarkdown()}\n\n问题：${q}`;
   const render=reply=>{ans.innerHTML=`<div class="meta">问：${escapeHtml(q)}</div>${escapeHtml(reply)}`};
