@@ -9,3 +9,6 @@ Desktop.ini
 
 # Node
 node_modules/
+
+# ZCode agent internal state
+.zcode/
