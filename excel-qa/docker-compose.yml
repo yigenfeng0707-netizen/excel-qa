@@ -1,0 +1,20 @@
+services:
+  excel-qa:
+    build: .
+    image: excel-qa:latest
+    container_name: excel-qa
+    ports:
+      - "${PORT:-8787}:8787"
+    environment:
+      # 必填：从同目录 .env 读取；未配置时启动直接报错（见 .env.example）
+      DASHSCOPE_API_KEY: ${DASHSCOPE_API_KEY:?请在 .env 中配置 DASHSCOPE_API_KEY（参考 .env.example）}
+      TARGET: ${TARGET:-https://dashscope.aliyuncs.com/compatible-mode/v1}
+      MODEL: ${MODEL:-qwen-max}
+      RATE_LIMIT: ${RATE_LIMIT:-60}
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:8787/healthz"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 10s

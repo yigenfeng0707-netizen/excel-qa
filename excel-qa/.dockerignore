@@ -1,0 +1,13 @@
+# 构建上下文瘦身 + 敏感文件隔离
+.git
+.gitignore
+.env
+.env.*
+node_modules
+test
+docs
+*.md
+Dockerfile
+docker-compose.yml
+.dockerignore
+.github
