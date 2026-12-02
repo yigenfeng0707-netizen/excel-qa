@@ -16,10 +16,12 @@ dropZone.addEventListener('drop',e=>{e.preventDefault();dropZone.classList.remov
 fileInput.addEventListener('change',e=>{if(e.target.files[0])handleFile(e.target.files[0])});
 
 function handleFile(file){
-  const reader=new FileReader();
-  reader.onload=e=>{
+  const isCsv=/\.csv$/i.test(file.name);
+  const parse=e=>{
     try{
-      const wb=XLSX.read(e.target.result,{type:'array'});
+      const wb=isCsv
+        ? XLSX.read(e.target.result,{type:'string'})
+        : XLSX.read(e.target.result,{type:'array'});
       if(!wb.SheetNames||!wb.SheetNames.length)throw new Error('没有可用的工作表');
       tableData={name:file.name,wb,sheetNames:wb.SheetNames,sheetIdx:0};
       loadSheet(0);
@@ -28,7 +30,24 @@ function handleFile(file){
       buildSuggest();
     }catch(err){alert('解析失败：'+err.message)}
   };
+  const reader=new FileReader();
+  reader.onload=parse;
+  if(isCsv){
+    // CSV：SheetJS 按二进制解释会乱码，先自己识别编码再传字符串
+    const dec=new FileReader();
+    dec.onload=e=>parse({target:{result:decodeCsv(e.target.result)}});
+    dec.readAsArrayBuffer(file);
+    return;
+  }
   reader.readAsArrayBuffer(file);
+}
+
+// CSV 编码识别：BOM → UTF-8（严格）→ GB18030（中文 Excel 导出默认编码）
+function decodeCsv(buf){
+  const bytes=new Uint8Array(buf);
+  const strip=i=>new TextDecoder('utf-8').decode(bytes.subarray(i));
+  if(bytes.length>=3&&bytes[0]===0xEF&&bytes[1]===0xBB&&bytes[2]===0xBF)return strip(3);
+  try{return new TextDecoder('utf-8',{fatal:true}).decode(bytes)}catch(e){return new TextDecoder('gb18030').decode(bytes)}
 }
 
 // 切换到第 idx 个工作表并重新解析行数据；切换后问答上下文随之更新

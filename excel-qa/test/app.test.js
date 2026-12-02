@@ -33,16 +33,32 @@ function makeEnv() {
   return els;
 }
 
-// 假 XLSX / FileReader：支持多工作表
+// 假 XLSX / FileReader：支持多工作表；CSV 字符串入口（type:'string'）按内置规则解析
+let nextFileBytes = null; // 下次 readAsArrayBuffer 要投递的字节（CSV 测试用）
+function setFileBytes(bytes) { nextFileBytes = bytes; }
 function installFakeXlsx(sheets) {
   const wb = { SheetNames: Object.keys(sheets), Sheets: {} };
-  for (const name of Object.keys(sheets)) wb.Sheets[name] = {};
+  const rowsBySheet = new Map();
+  for (const name of Object.keys(sheets)) {
+    wb.Sheets[name] = {};
+    rowsBySheet.set(wb.Sheets[name], sheets[name]);
+  }
   global.XLSX = {
-    read: () => wb,
-    utils: { sheet_to_json: sheet => sheets[wb.SheetNames.find(n => wb.Sheets[n] === sheet)] },
+    read: (input, opts) => {
+      if (opts && opts.type === 'string' && typeof input === 'string') {
+        // 模拟 SheetJS 的 CSV 字符串解析：逗号分割，数值转数值
+        const rows = input.split(/\r?\n/).filter(l => l.length)
+          .map(l => l.split(',').map(c => (c === '' ? '' : (Number.isFinite(Number(c)) ? Number(c) : c))));
+        const csvSheet = {};
+        rowsBySheet.set(csvSheet, rows);
+        return { SheetNames: ['CSV'], Sheets: { CSV: csvSheet } };
+      }
+      return wb;
+    },
+    utils: { sheet_to_json: sheet => rowsBySheet.get(sheet) || [] },
   };
   global.FileReader = function () {
-    this.readAsArrayBuffer = () => this.onload({ target: { result: new ArrayBuffer(0) } });
+    this.readAsArrayBuffer = () => this.onload({ target: { result: nextFileBytes || new ArrayBuffer(0) } });
   };
 }
 
@@ -56,6 +72,47 @@ function loadApp(els) {
 function uploadFile(els, name = 'demo.xlsx') {
   els.fileInput._listeners.change({ target: { files: [{ name }] } });
 }
+
+// ---- CSV 编码识别（修复中文乱码） ----
+
+// 交付独立（非池化）的 ArrayBuffer，模拟浏览器 FileReader 拿到的原始字节
+function toFileBytes(...bufs) {
+  return Uint8Array.from(Buffer.concat(bufs)).buffer;
+}
+
+test('CSV：UTF-8 无 BOM 中文不乱码', async t => {
+  const els = makeEnv();
+  installFakeXlsx({ Data: [['产品', '销量'], ['苹果', 12]] });
+  loadApp(els);
+  t.after(() => { delete globalThis.__app; nextFileBytes = null; });
+  setFileBytes(toFileBytes(Buffer.from('产品,销量\n苹果,12', 'utf-8')));
+  uploadFile(els, 'data.csv');
+  const rows = globalThis.__app.tableData().rows;
+  assert.deepStrictEqual(rows, [['产品', '销量'], ['苹果', 12]], '表头应为 UTF-8 原文');
+});
+
+test('CSV：UTF-8 BOM 被剥掉，表头不带 \\uFEFF', async t => {
+  const els = makeEnv();
+  installFakeXlsx({ Data: [['产品', '销量']] });
+  loadApp(els);
+  t.after(() => { delete globalThis.__app; nextFileBytes = null; });
+  setFileBytes(toFileBytes(Buffer.from([0xEF, 0xBB, 0xBF]), Buffer.from('产品,销量\n苹果,12', 'utf-8')));
+  uploadFile(els, 'bom.csv');
+  const rows = globalThis.__app.tableData().rows;
+  assert.strictEqual(rows[0][0], '产品', 'BOM 应被剥掉');
+});
+
+test('CSV：GB18030（中文 Excel 默认导出编码）不乱码', async t => {
+  const els = makeEnv();
+  installFakeXlsx({ Data: [['产品', '销量']] });
+  loadApp(els);
+  t.after(() => { delete globalThis.__app; nextFileBytes = null; });
+  // '产品,销量\n苹果,12' 的 GB18030 字节（Node 的 Buffer 不支持 gb18030 编码，只能内联）
+  setFileBytes(toFileBytes(Buffer.from('b2fac6b72ccffac1bf0ac6bbb9fb2c3132', 'hex')));
+  uploadFile(els, 'gbk.csv');
+  const rows = globalThis.__app.tableData().rows;
+  assert.deepStrictEqual(rows, [['产品', '销量'], ['苹果', 12]], '应识别 GB18030 并正确解码');
+});
 
 // ---- 多工作表切换 ----
 
