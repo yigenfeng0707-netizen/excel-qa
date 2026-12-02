@@ -1,6 +1,7 @@
 const $=id=>document.getElementById(id);
 const LS={key:'excel_qa_cfg',load(){try{return JSON.parse(localStorage.getItem(this.key))||{}}catch(e){return{}}},save(c){localStorage.setItem(this.key,JSON.stringify(c))}};
 let tableData=null;
+let asking=false; // 防止提问进行中重复触发（按钮复用为「停止」时尤其重要）
 
 const cfg=LS.load();
 if(cfg.model)$('model').value=cfg.model;
@@ -123,12 +124,21 @@ function toMarkdown(){
 }
 
 async function ask(){
+  if(asking)return;
   const q=$('question').value.trim();
   if(!q)return;
   if(!tableData){alert('请先上传 Excel 文件');return}
+  asking=true;
   saveCfg();
   const btn=$('askBtn'),ans=$('answer');
-  btn.disabled=true;btn.innerHTML='<span class="spin"></span>思考中';
+  // 请求期间把按钮临时变成「停止」：点击中止；30 秒收不到数据也自动中止
+  const controller=new AbortController();
+  const IDLE_MS=30000;
+  let idleTimer=null,aborted=false;
+  const resetIdle=()=>{clearTimeout(idleTimer);idleTimer=setTimeout(()=>{aborted=true;controller.abort()},IDLE_MS)};
+  const stopIdle=()=>{clearTimeout(idleTimer);idleTimer=null};
+  const setBtn=()=>{btn.disabled=false;btn.textContent='停止';btn.onclick=()=>{aborted=true;controller.abort()}};
+  setBtn();
   ans.style.display='block';ans.className='answer';ans.textContent='';
   const sys=`你是一名数据分析助手。用户会给你一份表格数据（Markdown 格式）和一个问题。
 规则：
@@ -140,17 +150,19 @@ async function ask(){
 6. 如果只展示了部分样例行，其它细节问题基于样例作答并说明"基于展示的样例数据"。`;
   const userMsg=`表格数据：\n${toMarkdown()}\n\n问题：${q}`;
   const render=reply=>{ans.innerHTML=`<div class="meta">问：${escapeHtml(q)}</div>${escapeHtml(reply)}`};
+  let reply='';
   try{
+    resetIdle();
     const res=await fetch('/api/chat/completions',{
       method:'POST',headers:{'Content-Type':'application/json'},
-      body:JSON.stringify({model:$('model').value.trim(),messages:[{role:'system',content:sys},{role:'user',content:userMsg}],temperature:0.3,stream:true})
+      body:JSON.stringify({model:$('model').value.trim(),messages:[{role:'system',content:sys},{role:'user',content:userMsg}],temperature:0.3,stream:true}),
+      signal:controller.signal
     });
     if(!res.ok){
       let msg=`HTTP ${res.status}`;
       try{const j=await res.json();if(j&&j.error&&j.error.message)msg=j.error.message}catch(e){}
       throw new Error(msg);
     }
-    let reply='';
     if(res.body&&res.body.getReader){
       // 流式：逐块解析 SSE 的 data: 行，边收边渲染
       const reader=res.body.getReader(),dec=new TextDecoder();
@@ -169,8 +181,10 @@ async function ask(){
       for(;;){
         const{done,value}=await reader.read();
         if(done)break;
+        resetIdle();
         feed(dec.decode(value,{stream:true}));
       }
+      stopIdle();
       feed(dec.decode());
       if(!reply){ // 上游可能未按流式返回，整包兜底
         if(buf.trim()){
@@ -185,9 +199,17 @@ async function ask(){
     render(reply);
     addHistory(q,reply);
   }catch(err){
-    ans.className='answer err';
-    ans.innerHTML=`<div class="meta">问：${escapeHtml(q)}</div>❌ 请求失败：${escapeHtml(err.message)}\n\n常见原因：① 管理员未配置 API Key（503）② 模型名不对（试试 qwen-max / qwen-plus / qwen3-max）③ 上游服务故障，稍后重试`;
-  }finally{btn.disabled=false;btn.textContent='提问'}
+    stopIdle();
+    if(err.name==='AbortError'){
+      // 中止/超时：保留已收到的部分回答
+      ans.className='answer';
+      render(reply?reply+'（已中断）':'（已中断，未收到数据）');
+      if(reply)addHistory(q,reply+'（已中断）');
+    }else{
+      ans.className='answer err';
+      ans.innerHTML=`<div class="meta">问：${escapeHtml(q)}</div>❌ 请求失败：${escapeHtml(err.message)}\n\n常见原因：① 管理员未配置 API Key（503）② 模型名不对（试试 qwen-max / qwen-plus / qwen3-max）③ 上游服务故障，稍后重试`;
+    }
+  }finally{asking=false;btn.disabled=false;btn.textContent='提问';btn.onclick=null}
 }
 
 function addHistory(q,a){

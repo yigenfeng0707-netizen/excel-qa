@@ -216,6 +216,34 @@ function sseFetchStub(chunks) {
   });
 }
 
+// 可中止的 fetch 桩：第一个分块立即到达，第二个分块卡在闸门上，abort 后 read 拒绝
+function gatedSseFetch(chunks) {
+  let release = () => {};
+  const gate = new Promise(r => { release = r; });
+  const abortErr = Object.assign(new Error('aborted'), { name: 'AbortError' });
+  const stub = async (url, { signal }) => {
+    let aborted = false;
+    signal.addEventListener('abort', () => { aborted = true; release(); });
+    return {
+      ok: true,
+      body: {
+        getReader() {
+          let i = 0;
+          return {
+            async read() {
+              if (aborted) throw abortErr;
+              if (i === 1) { await gate; if (aborted) throw abortErr; }
+              if (i < chunks.length) return { done: false, value: new Uint8Array(Buffer.from(chunks[i++])) };
+              return { done: true, value: undefined };
+            },
+          };
+        },
+      },
+    };
+  };
+  return { stub, release };
+}
+
 test('ask：SSE 分块拼接完整并写入历史', async t => {
   const els = makeEnv();
   installFakeXlsx({ Data: [['产品', '销量'], ['苹果', 12]] });
@@ -268,6 +296,31 @@ test('ask：HTTP 错误显示错误卡片与状态码', async t => {
   await globalThis.__app.ask();
   assert.strictEqual(els.answer.className, 'answer err');
   assert.ok(els.answer.innerHTML.includes('管理员未配置 API Key'), '应展示后端错误信息');
+});
+
+test('ask：请求期间按钮变为「停止」，点击中止后保留部分回答', async t => {
+  const els = makeEnv();
+  installFakeXlsx({ Data: [['产品', '销量'], ['苹果', 12]] });
+  loadApp(els);
+  t.after(() => { delete globalThis.__app; });
+  uploadFile(els);
+  els.question.value = '测试';
+  const { stub } = gatedSseFetch([
+    `data: {"choices":[{"delta":{"content":"销量最高的"}}]}\n\n`,
+    `data: {"choices":[{"delta":{"content":"是苹果"}}]}\n\n`,
+  ]);
+  global.fetch = stub;
+  const pending = globalThis.__app.ask();
+  assert.strictEqual(els.askBtn.textContent, '停止', '请求期间按钮应为「停止」');
+  // 等第一个分块渲染
+  await new Promise(r => setTimeout(r, 50));
+  assert.ok(els.answer.innerHTML.includes('销量最高的'), '应有部分回答');
+  els.askBtn.onclick(); // 模拟点击「停止」
+  await pending;
+  assert.ok(els.answer.innerHTML.includes('（已中断）'), '中止后应标注已中断');
+  assert.ok(!els.answer.innerHTML.includes('❌'), '中止不是错误，不应显示错误卡片');
+  assert.ok(els.history.innerHTML.includes('销量最高的'), '部分回答应写入历史');
+  assert.strictEqual(els.askBtn.textContent, '提问', '结束后按钮恢复');
 });
 
 test('ask：流式空回复显示兜底文案', async t => {

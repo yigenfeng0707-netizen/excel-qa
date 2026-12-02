@@ -75,7 +75,7 @@ npm start         # 启动服务
 
 ```
 excel-qa/
-├── public/            # 前端静态资源（index.html / css / js）
+├── public/            # 前端静态资源（index.html / css / js / vendor 内自托管 SheetJS）
 ├── server/server.js   # 一体化 Node 服务
 ├── test/              # 零依赖测试（node --test）
 ├── Dockerfile         # node:22-alpine，非 root 运行
