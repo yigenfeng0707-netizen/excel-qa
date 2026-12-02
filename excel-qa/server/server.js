@@ -1,0 +1,252 @@
+'use strict';
+
+// excel-qa 一体化服务：静态托管 + API 转发，零依赖（仅 Node 内置模块）
+// 用法: npm start  （或 node server/server.js）
+// 环境变量:
+//   PORT             监听端口（默认 8787）
+//   HOST             监听地址（默认 0.0.0.0；本机调试可改 127.0.0.1）
+//   TARGET           上游 OpenAI 兼容地址（默认 DashScope）
+//   DASHSCOPE_API_KEY  服务端 API Key（不配置则 /api 返回 503）
+//   MODEL            前端未指定模型时的默认值（默认 qwen-max）
+//   MAX_BODY_MB      请求体上限（默认 2）
+//   RATE_LIMIT       每 IP 每分钟最大请求数（默认 60）
+
+const http = require('http');
+const https = require('https');
+const fs = require('fs');
+const path = require('path');
+const { URL } = require('url');
+
+const VERSION = require('../package.json').version;
+const ROOT = path.join(__dirname, '..', 'public');
+
+const PORT = Number(process.env.PORT) || 8787;
+const HOST = process.env.HOST || '0.0.0.0';
+const TARGET = (process.env.TARGET || 'https://dashscope.aliyuncs.com/compatible-mode/v1').replace(/\/+$/, '');
+const API_KEY = process.env.DASHSCOPE_API_KEY || '';
+const DEFAULT_MODEL = process.env.MODEL || 'qwen-max';
+const MAX_BODY = (Number(process.env.MAX_BODY_MB) || 2) * 1024 * 1024;
+const RATE_LIMIT = Number(process.env.RATE_LIMIT) || 60;
+const UPSTREAM_TIMEOUT_MS = 30000;
+const SHUTDOWN_FORCE_MS = 5000;
+
+const MIME = {
+  '.html': 'text/html; charset=utf-8',
+  '.css': 'text/css; charset=utf-8',
+  '.js': 'text/javascript; charset=utf-8',
+  '.json': 'application/json; charset=utf-8',
+  '.svg': 'image/svg+xml',
+  '.ico': 'image/x-icon',
+  '.png': 'image/png',
+  '.jpg': 'image/jpeg',
+  '.woff2': 'font/woff2',
+};
+
+function log(level, msg, extra) {
+  console.log(JSON.stringify({ ts: new Date().toISOString(), level, msg, ...extra }));
+}
+
+function clientIp(req) {
+  return String(req.headers['x-forwarded-for'] || req.socket.remoteAddress || '')
+    .split(',')[0].trim().replace(/^::ffff:/, '');
+}
+
+// ---- 限流：每 IP 固定窗口（内存计数，单实例适用） ----
+const hits = new Map();
+const WINDOW_MS = 60000;
+function rateLimited(ip) {
+  const now = Date.now();
+  const entry = hits.get(ip);
+  if (!entry || now - entry.windowStart > WINDOW_MS) {
+    // 顺带清理过期窗口，避免 Map 无限增长
+    for (const [k, v] of hits) if (now - v.windowStart > WINDOW_MS) hits.delete(k);
+    hits.set(ip, { windowStart: now, count: 0 });
+  }
+  hits.get(ip).count++;
+  return hits.get(ip).count > RATE_LIMIT;
+}
+
+function sendJson(res, status, obj, extraHeaders = {}) {
+  const body = JSON.stringify(obj);
+  res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8', ...extraHeaders });
+  res.end(body);
+}
+
+function sendError(res, status, message, type) {
+  sendJson(res, status, { error: { message, type } });
+}
+
+function securityHeaders(res) {
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+  res.setHeader('X-Frame-Options', 'SAMEORIGIN');
+  res.setHeader('Referrer-Policy', 'no-referrer');
+}
+
+// ---- 静态托管：未匹配路径 fallback 到 index.html ----
+function serveFile(res, filePath, mime, cache) {
+  fs.stat(filePath, (err, st) => {
+    if (err) return sendError(res, 404, '资源不存在', 'not_found');
+    res.writeHead(200, { 'Content-Type': mime, 'Content-Length': st.size, 'Cache-Control': cache });
+    fs.createReadStream(filePath)
+      .on('error', () => { if (!res.writableEnded) res.destroy(); })
+      .pipe(res);
+  });
+}
+
+function serveStatic(req, res) {
+  const pathname = decodeURIComponent(String(req.url).split('?')[0]);
+  const safe = path.normalize(pathname).replace(/^(\.\.[/\\])+/, '');
+  const filePath = path.join(ROOT, safe);
+  if (path.relative(ROOT, filePath).startsWith('..')) {
+    return sendError(res, 403, '禁止访问', 'forbidden');
+  }
+  const ext = path.extname(filePath).toLowerCase();
+  if (ext === '.html' || ext === '') {
+    // 未知路径一律回 index.html（前端为单页应用）
+    return serveFile(res, path.join(ROOT, 'index.html'), MIME['.html'], 'no-cache');
+  }
+  serveFile(res, filePath, MIME[ext] || 'application/octet-stream', 'public, max-age=3600');
+}
+
+// ---- 读取请求体，带大小上限 ----
+function readBody(req, res, maxBytes, cb) {
+  let len = 0;
+  const chunks = [];
+  req.on('data', c => {
+    len += c.length;
+    if (len > maxBytes) {
+      req.destroy();
+      if (!res.writableEnded) sendError(res, 413, '请求体过大', 'payload_too_large');
+      return;
+    }
+    chunks.push(c);
+  });
+  req.on('end', () => cb(Buffer.concat(chunks)));
+  req.on('error', () => { if (!res.writableEnded) sendError(res, 400, '请求读取失败', 'bad_request'); });
+}
+
+// ---- 转发到上游 OpenAI 兼容接口，始终注入服务端 Key；流式 pipe 透传 ----
+function forwardChat(res, bodyBuffer) {
+  if (!API_KEY) {
+    return sendError(res, 503, '管理员未配置 API Key（DASHSCOPE_API_KEY），请联系部署者', 'api_key_not_configured');
+  }
+  let payload;
+  try {
+    payload = JSON.parse(bodyBuffer.toString('utf8'));
+  } catch (e) {
+    return sendError(res, 400, '请求体不是合法 JSON', 'bad_request');
+  }
+  if (!payload.model) payload.model = DEFAULT_MODEL;
+  const out = Buffer.from(JSON.stringify(payload), 'utf8');
+
+  const target = new URL(TARGET + '/chat/completions');
+  const lib = target.protocol === 'https:' ? https : http;
+  const upstream = lib.request({
+    hostname: target.hostname,
+    port: target.port || (target.protocol === 'https:' ? 443 : 80),
+    path: target.pathname,
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      'Authorization': 'Bearer ' + API_KEY,
+      'Content-Length': Buffer.byteLength(out),
+    },
+  }, upRes => {
+    // 透传上游 Content-Type（流式时为 text/event-stream）
+    res.writeHead(upRes.statusCode || 502, {
+      'Content-Type': upRes.headers['content-type'] || 'application/json; charset=utf-8',
+    });
+    upRes.pipe(res);
+  });
+  upstream.setTimeout(UPSTREAM_TIMEOUT_MS, () => {
+    upstream.destroy();
+    if (!res.writableEnded) sendError(res, 504, '上游响应超时', 'upstream_timeout');
+    else res.destroy();
+  });
+  upstream.on('error', err => {
+    if (!res.writableEnded) sendError(res, 502, '代理请求上游失败: ' + err.message, 'upstream_error');
+    else res.destroy();
+  });
+  upstream.end(out);
+}
+
+const server = http.createServer((req, res) => {
+  const started = Date.now();
+  res.on('finish', () => {
+    log('info', 'request', {
+      method: req.method,
+      path: String(req.url).split('?')[0],
+      status: res.statusCode,
+      ms: Date.now() - started,
+      ip: clientIp(req),
+    });
+  });
+  securityHeaders(res);
+
+  if (req.method === 'OPTIONS') {
+    // 预检：保留宽松 CORS 以兼容开发期分离调试
+    res.writeHead(204, {
+      'Access-Control-Allow-Origin': '*',
+      'Access-Control-Allow-Headers': 'Content-Type',
+      'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
+    });
+    res.end();
+    return;
+  }
+
+  const pathname = String(req.url).split('?')[0];
+
+  if (pathname === '/healthz' && req.method === 'GET') {
+    return sendJson(res, 200, { status: 'ok', version: VERSION });
+  }
+
+  if (pathname === '/api/chat/completions' && req.method === 'POST') {
+    if (rateLimited(clientIp(req))) {
+      return sendError(res, 429, '请求过于频繁，请稍后再试', 'rate_limited');
+    }
+    return readBody(req, res, MAX_BODY, buf => forwardChat(res, buf));
+  }
+
+  if (req.method === 'GET' || req.method === 'HEAD') {
+    return serveStatic(req, res);
+  }
+
+  sendError(res, 404, '不支持的方法或路径', 'not_found');
+});
+
+server.on('error', err => {
+  log('error', 'server_error', { message: err.message });
+  process.exit(1);
+});
+
+// ---- 优雅关闭 ----
+let shuttingDown = false;
+function shutdown(signal) {
+  if (shuttingDown) return;
+  shuttingDown = true;
+  log('info', 'shutdown', { signal });
+  server.close(() => {
+    log('info', 'shutdown_complete', {});
+    process.exit(0);
+  });
+  setTimeout(() => {
+    log('warn', 'shutdown_force', {});
+    process.exit(1);
+  }, SHUTDOWN_FORCE_MS).unref();
+}
+process.on('SIGTERM', () => shutdown('SIGTERM'));
+process.on('SIGINT', () => shutdown('SIGINT'));
+process.on('uncaughtException', err => {
+  log('error', 'uncaught_exception', { message: err.message });
+  shutdown('uncaughtException');
+});
+
+server.listen(PORT, HOST, () => {
+  log('info', 'listening', {
+    port: PORT,
+    host: HOST,
+    target: TARGET,
+    model: DEFAULT_MODEL,
+    apiKey: API_KEY ? '(configured)' : '(MISSING)',
+  });
+});
