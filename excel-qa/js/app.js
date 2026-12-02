@@ -82,10 +82,15 @@ function buildSuggest(){
 function toMarkdown(){
   const{rows}=tableData;
   const header=rows[0],body=rows.slice(1);
+  const BUDGET=8000; // 发送给模型的字符预算，兼顾覆盖率与输入 token 成本
   const md=[`| ${header.join(' | ')} |`,`| ${header.map(()=>'---').join(' | ')} |`];
-  const limit=body.length>25?body.slice(0,25):body;
-  limit.forEach(r=>md.push(`| ${header.map((_,i)=>String(r[i]??'').replace(/\|/g,'\\|')).join(' | ')} |`));
-  if(body.length>25)md.push(`\n（注：表格共 ${body.length} 行，为节省篇幅仅展示前 25 行样例，请基于这些样例和字段语义回答）`);
+  let used=md.join('\n').length,kept=0;
+  for(const r of body){
+    const line=`| ${header.map((_,i)=>String(r[i]??'').replace(/\|/g,'\\|')).join(' | ')} |`;
+    if(used+line.length+1>BUDGET)break;
+    md.push(line);used+=line.length+1;kept++;
+  }
+  if(body.length>kept)md.push(`\n（注：表格共 ${body.length} 行，为节省篇幅仅展示前 ${kept} 行样例，请基于这些样例和字段语义回答）`);
   return md.join('\n');
 }
 
