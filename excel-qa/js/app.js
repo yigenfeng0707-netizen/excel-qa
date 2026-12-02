@@ -112,16 +112,47 @@ async function ask(){
 4. 涉及排序/统计时，列出具体结果。
 5. 如果只展示了部分样例行，基于样例作答并说明"基于展示的样例数据"。`;
   const userMsg=`表格数据：\n${toMarkdown()}\n\n问题：${q}`;
+  const render=reply=>{ans.innerHTML=`<div class="meta">问：${escapeHtml(q)}</div>${escapeHtml(reply)}`};
   try{
     const endpoint=$('endpoint').value.trim().replace(/\/$/,'');
     const res=await fetch(endpoint+'/chat/completions',{
       method:'POST',headers:{'Content-Type':'application/json','Authorization':'Bearer '+apiKey},
-      body:JSON.stringify({model:$('model').value.trim(),messages:[{role:'system',content:sys},{role:'user',content:userMsg}],temperature:0.3})
+      body:JSON.stringify({model:$('model').value.trim(),messages:[{role:'system',content:sys},{role:'user',content:userMsg}],temperature:0.3,stream:true})
     });
     if(!res.ok){const t=await res.text();throw new Error(`HTTP ${res.status}：${t.slice(0,300)}`)}
-    const data=await res.json();
-    const reply=data.choices?.[0]?.message?.content||'(空回复)';
-    ans.innerHTML=`<div class="meta">问：${escapeHtml(q)}</div>${escapeHtml(reply)}`;
+    let reply='';
+    if(res.body&&res.body.getReader){
+      // 流式：逐块解析 SSE 的 data: 行，边收边渲染
+      const reader=res.body.getReader(),dec=new TextDecoder();
+      let buf='';
+      const feed=text=>{
+        buf+=text;
+        const lines=buf.split('\n');buf=lines.pop()||'';
+        for(const line of lines){
+          const t=line.trim();
+          if(!t.startsWith('data:'))continue;
+          const d=t.slice(5).trim();
+          if(d==='[DONE]')continue;
+          try{reply+=JSON.parse(d).choices?.[0]?.delta?.content||'';render(reply)}catch(e){}
+        }
+      };
+      for(;;){
+        const{done,value}=await reader.read();
+        if(done)break;
+        feed(dec.decode(value,{stream:true}));
+      }
+      feed(dec.decode());
+      if(!reply){ // 上游可能未按流式返回，整包兜底
+        if(buf.trim()){
+          const data=JSON.parse(buf);
+          reply=data.choices?.[0]?.message?.content||'(空回复)';
+        }else reply='(空回复)';
+      }
+    }else{
+      const data=await res.json();
+      reply=data.choices?.[0]?.message?.content||'(空回复)';
+    }
+    render(reply);
     addHistory(q,reply);
   }catch(err){
     ans.className='answer err';
