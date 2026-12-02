@@ -41,26 +41,17 @@
   <div class="card">
     <h2><span class="num">3</span>设置</h2>
     <details open>
-      <summary>API 配置（首次使用需填写）</summary>
+      <summary>设置（模型选择）</summary>
       <div class="settings-row">
-        <div class="full">
-          <label>API Key（千问/百炼 DashScope Key）</label>
-          <input type="password" id="apiKey" placeholder="sk-xxxxxxxxxxxxxxxx" autocomplete="off">
-        </div>
         <div>
           <label>模型名</label>
           <input type="text" id="model" value="qwen-max">
         </div>
-        <div>
-          <label>接口前缀（可填代理地址解决跨域）</label>
-          <input type="text" id="endpoint" value="http://localhost:8787">
-        </div>
       </div>
       <p class="tip">
-        💡 Key 在 <code>bailian.console.aliyun.com</code> → API-KEY → 创建。<br>
-        💡 默认通过本地代理 <code>http://localhost:8787</code> 转发以避免跨域，先运行 <code>npm start</code>（在 excel-qa 目录下）。<br>
-        💡 若不想跑代理，可把「接口前缀」改回 <code>https://dashscope.aliyuncs.com/compatible-mode/v1</code> 直连，跨域失败时再启用代理。<br>
-        💡 Key 仅存在本浏览器(localStorage)，不会上传服务器。
+        💡 Key 由服务端管理员统一配置（环境变量 <code>DASHSCOPE_API_KEY</code>），无需个人填写。<br>
+        💡 默认模型 <code>qwen-max</code>，可改为 <code>qwen-plus</code> / <code>qwen3-max</code> 等。<br>
+        💡 若提示「未配置 API Key（503）」，请联系部署者设置环境变量并重启服务。
       </p>
     </details>
   </div>

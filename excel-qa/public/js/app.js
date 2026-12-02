@@ -3,12 +3,10 @@ const LS={key:'excel_qa_cfg',load(){try{return JSON.parse(localStorage.getItem(t
 let tableData=null;
 
 const cfg=LS.load();
-if(cfg.apiKey)$('apiKey').value=cfg.apiKey;
 if(cfg.model)$('model').value=cfg.model;
-if(cfg.endpoint)$('endpoint').value=cfg.endpoint;
 
-function saveCfg(){LS.save({apiKey:$('apiKey').value,model:$('model').value,endpoint:$('endpoint').value})}
-['apiKey','model','endpoint'].forEach(id=>$(id).addEventListener('change',saveCfg));
+function saveCfg(){LS.save({model:$('model').value})}
+$('model').addEventListener('change',saveCfg);
 
 const dropZone=$('dropZone'),fileInput=$('fileInput');
 dropZone.addEventListener('dragover',e=>{e.preventDefault();dropZone.classList.add('drag')});
@@ -97,8 +95,6 @@ function toMarkdown(){
 async function ask(){
   const q=$('question').value.trim();
   if(!q)return;
-  const apiKey=$('apiKey').value.trim();
-  if(!apiKey){alert('请先在下方「设置」里填写 API Key');return}
   if(!tableData){alert('请先上传 Excel 文件');return}
   saveCfg();
   const btn=$('askBtn'),ans=$('answer');
@@ -114,12 +110,15 @@ async function ask(){
   const userMsg=`表格数据：\n${toMarkdown()}\n\n问题：${q}`;
   const render=reply=>{ans.innerHTML=`<div class="meta">问：${escapeHtml(q)}</div>${escapeHtml(reply)}`};
   try{
-    const endpoint=$('endpoint').value.trim().replace(/\/$/,'');
-    const res=await fetch(endpoint+'/chat/completions',{
-      method:'POST',headers:{'Content-Type':'application/json','Authorization':'Bearer '+apiKey},
+    const res=await fetch('/api/chat/completions',{
+      method:'POST',headers:{'Content-Type':'application/json'},
       body:JSON.stringify({model:$('model').value.trim(),messages:[{role:'system',content:sys},{role:'user',content:userMsg}],temperature:0.3,stream:true})
     });
-    if(!res.ok){const t=await res.text();throw new Error(`HTTP ${res.status}：${t.slice(0,300)}`)}
+    if(!res.ok){
+      let msg=`HTTP ${res.status}`;
+      try{const j=await res.json();if(j&&j.error&&j.error.message)msg=j.error.message}catch(e){}
+      throw new Error(msg);
+    }
     let reply='';
     if(res.body&&res.body.getReader){
       // 流式：逐块解析 SSE 的 data: 行，边收边渲染
@@ -156,7 +155,7 @@ async function ask(){
     addHistory(q,reply);
   }catch(err){
     ans.className='answer err';
-    ans.innerHTML=`<div class="meta">问：${escapeHtml(q)}</div>❌ 请求失败：${escapeHtml(err.message)}\n\n常见原因：① API Key 错误 ② 本地代理未启动：请在 excel-qa 目录运行 npm start（若是直连模式则检查跨域/代理配置） ③ 模型名不对（试试 qwen-max / qwen-plus / qwen3-max）`;
+    ans.innerHTML=`<div class="meta">问：${escapeHtml(q)}</div>❌ 请求失败：${escapeHtml(err.message)}\n\n常见原因：① 管理员未配置 API Key（503）② 模型名不对（试试 qwen-max / qwen-plus / qwen3-max）③ 上游服务故障，稍后重试`;
   }finally{btn.disabled=false;btn.textContent='提问'}
 }
 
