@@ -21,10 +21,9 @@ function handleFile(file){
   reader.onload=e=>{
     try{
       const wb=XLSX.read(e.target.result,{type:'array'});
-      const sheet=wb.Sheets[wb.SheetNames[0]];
-      const rows=XLSX.utils.sheet_to_json(sheet,{header:1,defval:''});
-      if(rows.length<1)throw new Error('表格为空');
-      tableData={name:file.name,sheet:wb.SheetNames[0],rows};
+      if(!wb.SheetNames||!wb.SheetNames.length)throw new Error('没有可用的工作表');
+      tableData={name:file.name,wb,sheetNames:wb.SheetNames,sheetIdx:0};
+      loadSheet(0);
       renderPreview();
       $('askBtn').disabled=false;
       buildSuggest();
@@ -33,11 +32,34 @@ function handleFile(file){
   reader.readAsArrayBuffer(file);
 }
 
+// 切换到第 idx 个工作表并重新解析行数据；切换后问答上下文随之更新
+function loadSheet(idx){
+  const name=tableData.sheetNames[idx];
+  const sheet=tableData.wb.Sheets[name];
+  const rows=XLSX.utils.sheet_to_json(sheet,{header:1,defval:''});
+  if(rows.length<1)throw new Error(`工作表「${name}」为空`);
+  tableData.sheetIdx=idx;
+  tableData.sheet=name;
+  tableData.rows=rows;
+}
+
 function renderPreview(){
-  const{rows,name,sheet}=tableData;
+  const{rows,name,sheet,sheetNames,sheetIdx}=tableData;
   const header=rows[0],body=rows.slice(1,11);
   const info=$('fileInfo');
-  info.innerHTML=`<span>📄 ${escapeHtml(name)}</span><span>📋 工作表：${escapeHtml(sheet)}</span><span>🔢 ${rows.length-1} 行 × ${header.length} 列</span>`;
+  const selector=sheetNames.length>1
+    ? `<select id="sheetSel" title="切换工作表">${sheetNames.map((n,i)=>`<option value="${i}"${i===sheetIdx?' selected':''}>${escapeHtml(n)}</option>`).join('')}</select>`
+    : `<span>📋 工作表：${escapeHtml(sheet)}</span>`;
+  info.innerHTML=`<span>📄 ${escapeHtml(name)}</span>${selector}<span>🔢 ${rows.length-1} 行 × ${header.length} 列</span>`;
+  const sel=$('sheetSel');
+  if(sel)sel.addEventListener('change',()=>{
+    try{
+      loadSheet(Number(sel.value));
+      renderPreview();
+      buildSuggest();
+      const ans=$('answer');ans.style.display='none';ans.textContent='';
+    }catch(err){alert('切换工作表失败：'+err.message)}
+  });
   let html='<table><thead><tr>'+header.map(h=>`<th>${escapeHtml(h??'')}</th>`).join('')+'</tr></thead><tbody>';
   html+=body.map(r=>'<tr>'+header.map((_,i)=>`<td>${escapeHtml(r[i]??'')}</td>`).join('')+'</tr>').join('');
   if(rows.length>11)html+=`<tr><td colspan="${header.length}" style="text-align:center;color:#9ca3af">… 共 ${rows.length-1} 行，仅预览前 10 行</td></tr>`;

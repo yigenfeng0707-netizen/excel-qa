@@ -26,6 +26,9 @@
   input[type=file]{display:none}
   .file-info{display:flex;flex-wrap:wrap;gap:10px;margin-top:12px;font-size:13px;color:var(--muted)}
   .file-info span{background:#f3f4ff;padding:4px 10px;border-radius:6px}
+  .file-info select{font:inherit;font-size:13px;color:var(--pri);background:#f3f4ff;
+    border:1px solid #c7d2fe;border-radius:6px;padding:4px 8px;cursor:pointer;outline:none}
+  .file-info select:focus{border-color:var(--pri)}
   .preview-wrap{overflow:auto;max-height:320px;border:1px solid var(--border);
     border-radius:8px;margin-top:10px}
   table{border-collapse:collapse;width:100%;font-size:13px}
