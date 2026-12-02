@@ -115,8 +115,10 @@ function readBody(req, res, maxBytes, cb) {
   req.on('data', c => {
     len += c.length;
     if (len > maxBytes) {
-      req.destroy();
       if (!res.writableEnded) sendError(res, 413, '请求体过大', 'payload_too_large');
+      // 先响应再销毁：停掉 data 监听避免继续累积内存，响应刷出后断开连接
+      req.removeAllListeners('data');
+      res.on('finish', () => req.destroy());
       return;
     }
     chunks.push(c);
