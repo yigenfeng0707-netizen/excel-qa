@@ -1,0 +1,225 @@
+'use strict';
+
+// 前端逻辑测试：用 DOM/浏览器桩在 Node 中直接运行 public/js/app.js
+
+const { test } = require('node:test');
+const assert = require('node:assert');
+const fs = require('node:fs');
+const path = require('node:path');
+
+const APP_JS = fs.readFileSync(path.join(__dirname, '..', 'public', 'js', 'app.js'), 'utf8');
+
+// ---- 浏览器环境桩 ----
+function makeEnv() {
+  const els = {};
+  const makeEl = id => ({
+    id, value: '', textContent: '', innerHTML: '', disabled: false, className: '',
+    style: {},
+    _listeners: {},
+    addEventListener(ev, fn) { this._listeners[ev] = fn; },
+    appendChild(child) { if (child) this.innerHTML += child.textContent || child.innerHTML || ''; },
+    prepend(child) { if (child) this.innerHTML = (child.textContent || child.innerHTML || '') + this.innerHTML; },
+    querySelector() { return { textContent: '' }; },
+  });
+  global.document = {
+    getElementById: id => (els[id] || (els[id] = makeEl(id))),
+    createElement: () => makeEl('created'),
+    querySelectorAll: () => [],
+  };
+  global.localStorage = { getItem: () => null, setItem() {} };
+  global.alert = () => {};
+  global.Blob = function () {};
+  global.URL = { createObjectURL: () => 'blob:', revokeObjectURL() {} };
+  return els;
+}
+
+// 假 XLSX / FileReader：支持多工作表
+function installFakeXlsx(sheets) {
+  const wb = { SheetNames: Object.keys(sheets), Sheets: {} };
+  for (const name of Object.keys(sheets)) wb.Sheets[name] = {};
+  global.XLSX = {
+    read: () => wb,
+    utils: { sheet_to_json: sheet => sheets[wb.SheetNames.find(n => wb.Sheets[n] === sheet)] },
+  };
+  global.FileReader = function () {
+    this.readAsArrayBuffer = () => this.onload({ target: { result: new ArrayBuffer(0) } });
+  };
+}
+
+function loadApp(els) {
+  // 追加导出钩子，取到 app.js 内部函数与状态
+  // eslint-disable-next-line no-eval
+  eval(APP_JS + '\n;globalThis.__app={tableData:()=>tableData,ask,toMarkdown};');
+  return globalThis.__app;
+}
+
+function uploadFile(els, name = 'demo.xlsx') {
+  els.fileInput._listeners.change({ target: { files: [{ name }] } });
+}
+
+// ---- 多工作表切换 ----
+
+test('多工作表：渲染选择器且默认选中第一个', async t => {
+  const els = makeEnv();
+  installFakeXlsx({ 说明: [['备注', '录入人']], 销售明细: [['产品', '销量'], ['苹果', 12]] });
+  loadApp(els);
+  t.after(() => { delete globalThis.__app; });
+  uploadFile(els);
+  assert.ok(els.fileInfo.innerHTML.includes('sheetSel'), '多工作表时应渲染选择器');
+  assert.ok(els.fileInfo.innerHTML.includes('销售明细'));
+  assert.strictEqual(globalThis.__app.tableData().sheet, '说明');
+  assert.ok(els.previewWrap.innerHTML.includes('备注'), '默认预览第一个工作表');
+});
+
+test('多工作表：切换后数据/预览/快捷问题同步更新', async t => {
+  const els = makeEnv();
+  installFakeXlsx({ 说明: [['备注', '录入人']], 销售明细: [['产品', '销量'], ['苹果', 12]] });
+  loadApp(els);
+  t.after(() => { delete globalThis.__app; });
+  uploadFile(els);
+  const sel = els.sheetSel;
+  assert.ok(sel._listeners.change, 'change 监听应已绑定');
+  sel.value = '1';
+  sel._listeners.change({ target: sel });
+  assert.strictEqual(globalThis.__app.tableData().sheet, '销售明细');
+  assert.ok(els.previewWrap.innerHTML.includes('苹果'));
+  assert.ok(els.suggest.innerHTML.includes('销量'), '快捷问题应基于新表数值列');
+  assert.strictEqual(els.answer.style.display, 'none', '切换后隐藏旧回答');
+});
+
+test('单工作表：不渲染选择器，仍显示工作表名', async t => {
+  const els = makeEnv();
+  installFakeXlsx({ Data: [['a', 'b'], ['1', '2']] });
+  loadApp(els);
+  t.after(() => { delete globalThis.__app; });
+  uploadFile(els);
+  assert.ok(!els.fileInfo.innerHTML.includes('sheetSel'));
+  assert.ok(els.fileInfo.innerHTML.includes('工作表：Data'));
+});
+
+// ---- toMarkdown 字符预算 ----
+
+test('toMarkdown：小表全量发送且无注行', async t => {
+  const els = makeEnv();
+  installFakeXlsx({ Data: [['产品', '销量'], ['苹果', 12]] });
+  const app = loadApp(els);
+  t.after(() => { delete globalThis.__app; });
+  uploadFile(els);
+  const md = app.toMarkdown();
+  assert.ok(!md.includes('注：'), '小表不应有注行');
+  assert.strictEqual(md.split('\n').length, 3, '表头 2 行 + 数据 1 行');
+});
+
+test('toMarkdown：大表按字符预算截断，注行说明保留行数', async t => {
+  const els = makeEnv();
+  const header = ['产品', '销量', '单价'];
+  const body = Array.from({ length: 1000 }, (_, i) => ['产品编号' + i, (i * 7) % 53, 10 + i]);
+  installFakeXlsx({ Data: [header, ...body] });
+  const app = loadApp(els);
+  t.after(() => { delete globalThis.__app; });
+  uploadFile(els);
+  const md = app.toMarkdown();
+  const dataLines = md.split('\n').filter(l => l.startsWith('|')).length - 2;
+  assert.ok(md.length <= 8200, '总字符应不超预算');
+  const note = md.match(/仅展示前 (\d+) 行样例/);
+  assert.ok(note, '应含注行');
+  assert.strictEqual(Number(note[1]), dataLines, '注行行数与实际保留行数一致');
+  assert.ok(md.includes('共 1000 行'));
+});
+
+// ---- ask() 流式解析 ----
+
+function sseFetchStub(chunks) {
+  return async () => ({
+    ok: true,
+    body: {
+      getReader() {
+        let i = 0;
+        return {
+          read() {
+            if (i < chunks.length) return Promise.resolve({ done: false, value: new Uint8Array(Buffer.from(chunks[i++])) });
+            return Promise.resolve({ done: true, value: undefined });
+          },
+        };
+      },
+    },
+  });
+}
+
+test('ask：SSE 分块拼接完整并写入历史', async t => {
+  const els = makeEnv();
+  installFakeXlsx({ Data: [['产品', '销量'], ['苹果', 12]] });
+  loadApp(els);
+  t.after(() => { delete globalThis.__app; });
+  uploadFile(els);
+  els.question.value = '销量最高的是？';
+  const sse = [
+    `data: {"choices":[{"delta":{"content":"销量最高的"}}]}\n\n`,
+    `data: {"choices":[{"delta":{"content":"是苹果，"}}]}\n\n`,
+    `data: {"choices":[{"delta":{"content":"共 12 件。"}}]}\n\n`,
+    `data: [DONE]\n\n`,
+  ];
+  // 切成 7 字符一块，且分块边界刻意断在 JSON 中间
+  const chunks = [...sse.join('')].reduce((acc, ch, i) => {
+    if (i % 7 === 0) acc.push('');
+    acc[acc.length - 1] += ch;
+    return acc;
+  }, []);
+  global.fetch = sseFetchStub(chunks);
+  await globalThis.__app.ask();
+  assert.strictEqual(els.answer.className, 'answer');
+  assert.ok(els.answer.innerHTML.includes('销量最高的是苹果，共 12 件。'), '流式拼接应完整');
+  assert.ok(els.history.innerHTML.includes('共 12 件。'), '完成后应写入历史');
+});
+
+test('ask：上游不兼容流式时走整包 JSON 分支', async t => {
+  const els = makeEnv();
+  installFakeXlsx({ Data: [['产品', '销量'], ['苹果', 12]] });
+  loadApp(els);
+  t.after(() => { delete globalThis.__app; });
+  uploadFile(els);
+  els.question.value = '汇总';
+  global.fetch = async () => ({
+    ok: true,
+    json: async () => ({ choices: [{ message: { content: '整包回复：无问题。' } }] }),
+  });
+  await globalThis.__app.ask();
+  assert.ok(els.answer.innerHTML.includes('整包回复：无问题。'));
+});
+
+test('ask：HTTP 错误显示错误卡片与状态码', async t => {
+  const els = makeEnv();
+  installFakeXlsx({ Data: [['产品', '销量'], ['苹果', 12]] });
+  loadApp(els);
+  t.after(() => { delete globalThis.__app; });
+  uploadFile(els);
+  els.question.value = '测试';
+  global.fetch = async () => ({ ok: false, status: 503, json: async () => ({ error: { message: '管理员未配置 API Key' } }) });
+  await globalThis.__app.ask();
+  assert.strictEqual(els.answer.className, 'answer err');
+  assert.ok(els.answer.innerHTML.includes('管理员未配置 API Key'), '应展示后端错误信息');
+});
+
+test('ask：流式空回复显示兜底文案', async t => {
+  const els = makeEnv();
+  installFakeXlsx({ Data: [['产品', '销量'], ['苹果', 12]] });
+  loadApp(els);
+  t.after(() => { delete globalThis.__app; });
+  uploadFile(els);
+  els.question.value = '测试';
+  global.fetch = async () => ({
+    ok: true,
+    body: {
+      getReader() {
+        let done = false;
+        return {
+          read: () => (done
+            ? Promise.resolve({ done: true })
+            : ((done = true), Promise.resolve({ done: false, value: new Uint8Array(Buffer.from('data: {"choices":[{"delta":{}}]}\n\n')) }))),
+        };
+      },
+    },
+  });
+  await globalThis.__app.ask();
+  assert.ok(els.answer.innerHTML.includes('(空回复)'));
+});
