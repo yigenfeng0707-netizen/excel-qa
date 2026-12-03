@@ -85,9 +85,13 @@ function request(port, method, pathname, opts = {}) {
   });
 }
 
+// 确定性清理：SIGKILL 子进程（不等优雅关闭），stub 强制断开所有 keep-alive 连接
 const stop = thing => {
-  if (thing && thing.child) thing.child.kill();
-  if (thing && thing.server) thing.server.close();
+  if (thing && thing.child) thing.child.kill('SIGKILL');
+  if (thing && thing.server) {
+    if (typeof thing.server.closeAllConnections === 'function') thing.server.closeAllConnections();
+    thing.server.close();
+  }
 };
 
 test('healthz 返回 ok 与版本号', async t => {

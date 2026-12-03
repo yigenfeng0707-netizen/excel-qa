@@ -20,7 +20,9 @@ const { URL } = require('url');
 const VERSION = require('../package.json').version;
 const ROOT = path.join(__dirname, '..', 'public');
 
-const PORT = Number(process.env.PORT) || 8787;
+// 注意：PORT=0 表示让系统分配临时端口（0 本身是合法值，不能被 || 兜底吞掉）
+const rawPort = Number(process.env.PORT);
+const PORT = Number.isFinite(rawPort) ? rawPort : 8787;
 const HOST = process.env.HOST || '0.0.0.0';
 const TARGET = (process.env.TARGET || 'https://dashscope.aliyuncs.com/compatible-mode/v1').replace(/\/+$/, '');
 const API_KEY = process.env.API_KEY || '';
@@ -245,8 +247,9 @@ process.on('uncaughtException', err => {
 });
 
 server.listen(PORT, HOST, () => {
+  // PORT=0 时打印实际分配的临时端口，供部署/测试感知
   log('info', 'listening', {
-    port: PORT,
+    port: server.address() ? server.address().port : PORT,
     host: HOST,
     target: TARGET,
     model: DEFAULT_MODEL,
