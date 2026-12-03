@@ -34,5 +34,4 @@ npm test          # node --test，零依赖（含真实 HTTP 集成测试）
 推送到 `main` 后，GitHub Actions 会自动跑完整测试与 Docker 构建校验，全过后
 自动同步代码到魔搭创空间并触发部署（见 `.github/workflows/ci.yml` 的 deploy job）。
 
-仓库根目录另存两份调研笔记（`research_report_*.md`）与 `docs/superpowers/plans/` 升级计划，
-属于开发过程材料，不参与运行。
+历史调研笔记与升级计划归档在 `docs/archive/`，属于开发过程材料，不参与运行。
