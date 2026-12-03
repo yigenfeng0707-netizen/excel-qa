@@ -10,6 +10,9 @@ const path = require('node:path');
 const APP_JS = fs.readFileSync(path.join(__dirname, '..', 'public', 'js', 'app.js'), 'utf8');
 
 // ---- 浏览器环境桩 ----
+const lsStore = {}; // 跨 makeEnv 持久，模拟刷新后 localStorage 仍在
+function resetLs() { for (const k of Object.keys(lsStore)) delete lsStore[k]; }
+
 function makeEnv() {
   const els = {};
   const makeEl = id => ({
@@ -26,7 +29,7 @@ function makeEnv() {
     createElement: () => makeEl('created'),
     querySelectorAll: () => [],
   };
-  global.localStorage = { getItem: () => null, setItem() {} };
+  global.localStorage = { getItem: k => (k in lsStore ? lsStore[k] : null), setItem: (k, v) => { lsStore[k] = v; } };
   global.alert = () => {};
   global.Blob = function () {};
   global.URL = { createObjectURL: () => 'blob:', revokeObjectURL() {} };
@@ -402,4 +405,56 @@ test('ask：流式空回复显示兜底文案', async t => {
   });
   await globalThis.__app.ask();
   assert.ok(els.answer.innerHTML.includes('(空回复)'));
+});
+
+// ---- 历史持久化 ----
+
+test('历史持久化：刷新页面后重新上传同文件，历史仍在', async t => {
+  resetLs();
+  const els = makeEnv();
+  installFakeXlsx({ Data: [['产品', '销量'], ['苹果', 12]] });
+  loadApp(els);
+  t.after(() => { delete globalThis.__app; resetLs(); });
+  uploadFile(els, 'demo.xlsx');
+  els.question.value = '销量最高？';
+  global.fetch = async () => ({ ok: true, json: async () => ({ choices: [{ message: { content: '苹果，12' } }] }) });
+  await globalThis.__app.ask();
+  assert.ok(els.history.innerHTML.includes('苹果，12'));
+
+  // 模拟刷新：全新加载 app.js 并重新上传同名文件
+  const els2 = makeEnv();
+  loadApp(els2);
+  uploadFile(els2, 'demo.xlsx');
+  assert.ok(els2.history.innerHTML.includes('苹果，12'), '历史应从 localStorage 恢复');
+});
+
+test('历史按文件隔离：其他文件的历史不显示', async t => {
+  resetLs();
+  const els = makeEnv();
+  installFakeXlsx({ Data: [['产品', '销量'], ['苹果', 12]] });
+  loadApp(els);
+  t.after(() => { delete globalThis.__app; resetLs(); });
+  uploadFile(els, 'demo.xlsx');
+  els.question.value = 'q1';
+  global.fetch = async () => ({ ok: true, json: async () => ({ choices: [{ message: { content: '答案A' } }] }) });
+  await globalThis.__app.ask();
+
+  const els2 = makeEnv();
+  loadApp(els2);
+  uploadFile(els2, 'other.xlsx');
+  assert.ok(!els2.history.innerHTML.includes('答案A'), 'other.xlsx 不应显示 demo.xlsx 的历史');
+});
+
+test('历史上限 200 条：超出丢弃最旧', async t => {
+  resetLs();
+  const els = makeEnv();
+  installFakeXlsx({ Data: [['a'], ['1']] });
+  loadApp(els);
+  t.after(() => { delete globalThis.__app; resetLs(); });
+  uploadFile(els, 'big.xlsx');
+  global.fetch = async () => ({ ok: true, json: async () => ({ choices: [{ message: { content: 'r' } }] }) });
+  for (let i = 0; i < 205; i++) { els.question.value = 'q' + i; await globalThis.__app.ask(); }
+  const stored = JSON.parse(lsStore['excel_qa_history']);
+  assert.strictEqual(stored.length, 200, '应只保留 200 条');
+  assert.ok(stored[0].q === 'q5', '最旧的 5 条应被丢弃');
 });

@@ -9,6 +9,13 @@ if(cfg.model)$('model').value=cfg.model;
 function saveCfg(){LS.save({model:$('model').value})}
 $('model').addEventListener('change',saveCfg);
 
+// 问答历史持久化：按 文件 + 工作表 归档，刷新后重新上传同文件可接续
+const HS={
+  key:'excel_qa_history',
+  load(){try{return JSON.parse(localStorage.getItem(this.key))||[]}catch(e){return[]}},
+  save(list){try{localStorage.setItem(this.key,JSON.stringify(list.slice(-200)))}catch(e){}},
+};
+
 const dropZone=$('dropZone'),fileInput=$('fileInput');
 dropZone.addEventListener('dragover',e=>{e.preventDefault();dropZone.classList.add('drag')});
 dropZone.addEventListener('dragleave',()=>dropZone.classList.remove('drag'));
@@ -26,6 +33,7 @@ function handleFile(file){
       tableData={name:file.name,wb,sheetNames:wb.SheetNames,sheetIdx:0};
       loadSheet(0);
       renderPreview();
+      renderHistory(); // 同文件的历史问答接着显示
       $('askBtn').disabled=false;
       buildSuggest();
     }catch(err){alert('解析失败：'+err.message)}
@@ -74,6 +82,7 @@ function renderPreview(){
     try{
       loadSheet(Number(sel.value));
       renderPreview();
+      renderHistory();
       buildSuggest();
       const ans=$('answer');ans.style.display='none';ans.textContent='';
     }catch(err){alert('切换工作表失败：'+err.message)}
@@ -232,10 +241,21 @@ async function ask(){
 }
 
 function addHistory(q,a){
+  HS.save([...HS.load(),{f:tableData.name,s:tableData.sheet,q,a,t:Date.now()}]);
+  renderHistory();
+}
+// 按当前 文件 + 工作表 渲染历史；旧记录无 sheet 标记时按文件归入
+function renderHistory(){
   const h=$('history');
-  const item=document.createElement('div');item.className='item';
-  item.innerHTML=`<div class="q">Q：${escapeHtml(q)}</div><div class="a">${escapeHtml(a)}</div>`;
-  h.prepend(item);
+  h.innerHTML='';
+  if(!tableData)return;
+  const entries=HS.load().filter(e=>e.f===tableData.name&&(e.s===tableData.sheet||!e.s)).reverse();
+  for(const e of entries){
+    const item=document.createElement('div');item.className='item';
+    const time=new Date(e.t).toLocaleString('zh-CN',{month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit'});
+    item.innerHTML=`<div class="q">Q：${escapeHtml(e.q)} <span style="color:#9ca3af;font-weight:400">· ${time}</span></div><div class="a">${escapeHtml(e.a)}</div>`;
+    h.appendChild(item);
+  }
 }
 function exportHistory(){
   const items=[...document.querySelectorAll('#history .item')].map(el=>{
