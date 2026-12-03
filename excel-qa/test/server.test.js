@@ -37,6 +37,7 @@ function startUpstream(mode = 'json') {
 }
 
 // 启动被测服务：PORT=0 让系统分配端口，从 stdout 的 JSON 日志里读取实际端口
+// 同时缓存子进程输出，供测试失败时诊断（传给 t.after 打印）
 function startApp(env) {
   return new Promise((resolve, reject) => {
     const child = spawn(process.execPath, [SERVER], {
@@ -44,21 +45,31 @@ function startApp(env) {
       env: { ...process.env, PORT: '0', HOST: '127.0.0.1', ...env },
       stdio: ['ignore', 'pipe', 'pipe'],
     });
+    const log = [];
     let buf = '';
     const handle = line => {
+      log.push(line);
       try {
         const j = JSON.parse(line);
-        if (j.msg === 'listening') resolve({ child, port: j.port });
+        if (j.msg === 'listening') resolve({ child, port: j.port, log });
       } catch (e) { /* 非 JSON 日志忽略 */ }
     };
-    child.stdout.on('data', d => {
+    const feed = d => {
       buf += d;
       let i;
       while ((i = buf.indexOf('\n')) >= 0) { handle(buf.slice(0, i)); buf = buf.slice(i + 1); }
-    });
+    };
+    child.stdout.on('data', feed);
+    child.stderr.on('data', feed);
     child.on('exit', code => reject(new Error('server exited early, code=' + code)));
     setTimeout(() => reject(new Error('server start timeout')), 8000).unref();
   });
+}
+
+// 测试结束时打印子进程日志（用于 CI 诊断 502/异常类失败）
+function dumpLog(t, app) {
+  if (!app || !app.log || !app.log.length) return;
+  t.diagnostic('server child log:\n' + app.log.slice(-12).join('\n'));
 }
 
 function request(port, method, pathname, opts = {}) {
@@ -82,7 +93,7 @@ const stop = thing => {
 test('healthz 返回 ok 与版本号', async t => {
   const upstream = await startUpstream();
   const app = await startApp({ API_KEY: 'sk-test', TARGET: `http://127.0.0.1:${upstream.port}` });
-  t.after(() => { stop(app); stop(upstream); });
+  t.after(() => { dumpLog(t, app); stop(app); stop(upstream); });
   const res = await request(app.port, 'GET', '/healthz');
   assert.strictEqual(res.status, 200);
   const json = JSON.parse(res.body);
@@ -95,7 +106,7 @@ test('healthz 返回 ok 与版本号', async t => {
 test('静态文件托管：index 与 css 正常返回', async t => {
   const upstream = await startUpstream();
   const app = await startApp({ API_KEY: 'sk-test', TARGET: `http://127.0.0.1:${upstream.port}` });
-  t.after(() => { stop(app); stop(upstream); });
+  t.after(() => { dumpLog(t, app); stop(app); stop(upstream); });
   const index = await request(app.port, 'GET', '/');
   assert.strictEqual(index.status, 200);
   assert.ok(index.headers['content-type'].includes('text/html'));
@@ -108,7 +119,7 @@ test('静态文件托管：index 与 css 正常返回', async t => {
 test('未配置 Key 时 /api 返回 503 并附明确说明', async t => {
   const upstream = await startUpstream();
   const app = await startApp({ API_KEY: '', TARGET: `http://127.0.0.1:${upstream.port}` });
-  t.after(() => { stop(app); stop(upstream); });
+  t.after(() => { dumpLog(t, app); stop(app); stop(upstream); });
   const res = await request(app.port, 'POST', '/api/chat/completions', {
     headers: { 'Content-Type': 'application/json' },
     body: '{"messages":[]}',
@@ -122,7 +133,7 @@ test('未配置 Key 时 /api 返回 503 并附明确说明', async t => {
 test('转发：注入服务端 Key、补默认模型、原样返回上游响应', async t => {
   const upstream = await startUpstream();
   const app = await startApp({ API_KEY: 'sk-test', TARGET: `http://127.0.0.1:${upstream.port}` });
-  t.after(() => { stop(app); stop(upstream); });
+  t.after(() => { dumpLog(t, app); stop(app); stop(upstream); });
   const res = await request(app.port, 'POST', '/api/chat/completions', {
     headers: { 'Content-Type': 'application/json', Authorization: 'Bearer FORGED' },
     body: '{"messages":[{"role":"user","content":"hi"}]}',
@@ -137,7 +148,7 @@ test('转发：注入服务端 Key、补默认模型、原样返回上游响应'
 test('转发保留请求体中指定的模型', async t => {
   const upstream = await startUpstream();
   const app = await startApp({ API_KEY: 'sk-test', TARGET: `http://127.0.0.1:${upstream.port}` });
-  t.after(() => { stop(app); stop(upstream); });
+  t.after(() => { dumpLog(t, app); stop(app); stop(upstream); });
   await request(app.port, 'POST', '/api/chat/completions', {
     headers: { 'Content-Type': 'application/json' },
     body: '{"model":"qwen-plus","messages":[]}',
@@ -148,7 +159,7 @@ test('转发保留请求体中指定的模型', async t => {
 test('流式：SSE 透传且 Content-Type 保持 text/event-stream', async t => {
   const upstream = await startUpstream('stream');
   const app = await startApp({ API_KEY: 'sk-test', TARGET: `http://127.0.0.1:${upstream.port}` });
-  t.after(() => { stop(app); stop(upstream); });
+  t.after(() => { dumpLog(t, app); stop(app); stop(upstream); });
   const res = await request(app.port, 'POST', '/api/chat/completions', {
     headers: { 'Content-Type': 'application/json' },
     body: '{"stream":true,"messages":[]}',
@@ -163,7 +174,7 @@ test('流式：SSE 透传且 Content-Type 保持 text/event-stream', async t => 
 test('非法 JSON 请求体返回 400', async t => {
   const upstream = await startUpstream();
   const app = await startApp({ API_KEY: 'sk-test', TARGET: `http://127.0.0.1:${upstream.port}` });
-  t.after(() => { stop(app); stop(upstream); });
+  t.after(() => { dumpLog(t, app); stop(app); stop(upstream); });
   const res = await request(app.port, 'POST', '/api/chat/completions', {
     headers: { 'Content-Type': 'application/json' },
     body: 'not-json',
@@ -174,7 +185,7 @@ test('非法 JSON 请求体返回 400', async t => {
 test('超大请求体返回 413', async t => {
   const upstream = await startUpstream();
   const app = await startApp({ API_KEY: 'sk-test', TARGET: `http://127.0.0.1:${upstream.port}`, MAX_BODY_MB: '1' });
-  t.after(() => { stop(app); stop(upstream); });
+  t.after(() => { dumpLog(t, app); stop(app); stop(upstream); });
   const res = await request(app.port, 'POST', '/api/chat/completions', {
     headers: { 'Content-Type': 'application/json' },
     body: '{"messages":[' + '"x",'.repeat(400000) + '"x"]}',
@@ -185,7 +196,7 @@ test('超大请求体返回 413', async t => {
 test('限流：超出每分钟配额后返回 429', async t => {
   const upstream = await startUpstream();
   const app = await startApp({ API_KEY: 'sk-test', TARGET: `http://127.0.0.1:${upstream.port}`, RATE_LIMIT: '3' });
-  t.after(() => { stop(app); stop(upstream); });
+  t.after(() => { dumpLog(t, app); stop(app); stop(upstream); });
   for (let i = 0; i < 3; i++) {
     const res = await request(app.port, 'POST', '/api/chat/completions', {
       headers: { 'Content-Type': 'application/json' },
@@ -203,7 +214,7 @@ test('限流：超出每分钟配额后返回 429', async t => {
 test('未知 POST 路径返回 404', async t => {
   const upstream = await startUpstream();
   const app = await startApp({ API_KEY: 'sk-test', TARGET: `http://127.0.0.1:${upstream.port}` });
-  t.after(() => { stop(app); stop(upstream); });
+  t.after(() => { dumpLog(t, app); stop(app); stop(upstream); });
   const res = await request(app.port, 'POST', '/api/other', { body: '{}' });
   assert.strictEqual(res.status, 404);
 });
@@ -212,7 +223,7 @@ test('上游不可达时返回 502', async t => {
   const upstream = await startUpstream();
   // 用一个未被监听的端口冒充上游
   const app = await startApp({ API_KEY: 'sk-test', TARGET: 'http://127.0.0.1:9' });
-  t.after(() => { stop(app); stop(upstream); });
+  t.after(() => { dumpLog(t, app); stop(app); stop(upstream); });
   const res = await request(app.port, 'POST', '/api/chat/completions', {
     headers: { 'Content-Type': 'application/json' },
     body: '{"messages":[]}',
