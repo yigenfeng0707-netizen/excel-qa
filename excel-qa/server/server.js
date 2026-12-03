@@ -21,6 +21,24 @@ const { URL } = require('url');
 const VERSION = require('../package.json').version;
 const ROOT = path.join(__dirname, '..', 'public');
 
+// 资源版本号取 index.html 的 mtime：改版后 URL 变化，绕过浏览器旧缓存。
+// 不这么做的话，老访客会揣着一小时前的旧 CSS，看起来像部署没生效。
+const ASSET_VERSION = (() => {
+  try {
+    return Math.floor(fs.statSync(path.join(ROOT, 'index.html')).mtimeMs).toString(36);
+  } catch (e) {
+    return VERSION;
+  }
+})();
+let indexHtmlCache = null;
+function indexHtml() {
+  if (indexHtmlCache === null) {
+    const raw = fs.readFileSync(path.join(ROOT, 'index.html'), 'utf8');
+    indexHtmlCache = raw.replace(/(\/?(?:css|js)\/[^"?]+)(?=")/g, `$1?v=${ASSET_VERSION}`);
+  }
+  return indexHtmlCache;
+}
+
 // 注意：PORT=0 表示让系统分配临时端口（0 本身是合法值，不能被 || 兜底吞掉）
 const rawPort = Number(process.env.PORT);
 const PORT = Number.isFinite(rawPort) ? rawPort : 8787;
@@ -90,10 +108,19 @@ function securityHeaders(res) {
 }
 
 // ---- 静态托管：未匹配路径 fallback 到 index.html ----
-function serveFile(res, filePath, mime, cache) {
+// 带 ETag 重验证：max-age 内命中缓存，过期后走 304，避免改了样式用户还要等一小时
+function serveFile(req, res, filePath, mime, cache) {
   fs.stat(filePath, (err, st) => {
     if (err) return sendError(res, 404, '资源不存在', 'not_found');
-    res.writeHead(200, { 'Content-Type': mime, 'Content-Length': st.size, 'Cache-Control': cache });
+    const etag = `W/"${st.size.toString(16)}-${Math.floor(st.mtimeMs).toString(16)}"`;
+    const headers = { 'Content-Type': mime, 'ETag': etag, 'Cache-Control': cache };
+    const inm = req.headers['if-none-match'];
+    if (inm && inm === etag) {
+      res.writeHead(304, headers);
+      res.end();
+      return;
+    }
+    res.writeHead(200, { ...headers, 'Content-Length': st.size });
     fs.createReadStream(filePath)
       .on('error', () => { if (!res.writableEnded) res.destroy(); })
       .pipe(res);
@@ -109,10 +136,20 @@ function serveStatic(req, res) {
   }
   const ext = path.extname(filePath).toLowerCase();
   if (ext === '.html' || ext === '') {
-    // 未知路径一律回 index.html（前端为单页应用）
-    return serveFile(res, path.join(ROOT, 'index.html'), MIME['.html'], 'no-cache');
+    // 未知路径一律回 index.html（前端为单页应用）；注入资源版本号
+    const html = indexHtml();
+    res.writeHead(200, {
+      'Content-Type': MIME['.html'],
+      'Content-Length': Buffer.byteLength(html),
+      'Cache-Control': 'no-cache',
+    });
+    return res.end(html);
   }
-  serveFile(res, filePath, MIME[ext] || 'application/octet-stream', 'public, max-age=3600');
+  // 静态资源带 ?v= 的可以长缓存；不带版本的走 5 分钟 + ETag 兜底
+  const cache = /\?v=/.test(String(req.url))
+    ? 'public, max-age=31536000, immutable'
+    : 'public, max-age=300, must-revalidate';
+  serveFile(req, res, filePath, MIME[ext] || 'application/octet-stream', cache);
 }
 
 // ---- 读取请求体，带大小上限 ----

@@ -10,7 +10,8 @@ function saveCfg(){LS.save({model:$('model').value})}
 $('model').addEventListener('change',saveCfg);
 
 // 启动时从服务端同步默认模型（仅当用户未保存过偏好）
-try{fetch('/healthz').then(r=>r.ok?r.json():null).then(d=>{
+// 协议守卫：file:// 直开时 /healthz 会解析成 file:///healthz 触发 CORS 报错
+try{if(location.protocol!=='file:')fetch('/healthz').then(r=>r.ok?r.json():null).then(d=>{
   if(d&&d.model&&!LS.load().model)$('model').value=d.model;
 }).catch(()=>{})}catch(e){}
 

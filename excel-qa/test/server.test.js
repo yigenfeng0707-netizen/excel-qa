@@ -120,6 +120,30 @@ test('静态文件托管：index 与 css 正常返回', async t => {
   assert.ok(css.headers['content-type'].includes('text/css'));
 });
 
+test('静态资源带版本号：index 注入 ?v=，带版本可长缓存，ETag 支持 304', async t => {
+  const upstream = await startUpstream();
+  const app = await startApp({ API_KEY: 'sk-test', TARGET: `http://127.0.0.1:${upstream.port}` });
+  t.after(() => { dumpLog(t, app); stop(app); stop(upstream); });
+
+  // index.html 里 css/js 引用必须带版本号，否则改版后老访客握着旧缓存
+  const index = await request(app.port, 'GET', '/');
+  assert.match(index.body.toString('utf8'), /css\/style\.css\?v=[a-z0-9]+/);
+  assert.match(index.body.toString('utf8'), /js\/app\.js\?v=[a-z0-9]+/);
+
+  // 带版本的资源可以长缓存
+  const versioned = await request(app.port, 'GET', '/css/style.css?v=x');
+  assert.strictEqual(versioned.status, 200);
+  assert.ok(versioned.headers['cache-control'].includes('immutable'));
+
+  // 不带版本的要求重验证，且能靠 ETag 走 304
+  const plain = await request(app.port, 'GET', '/css/style.css');
+  assert.ok(plain.headers['cache-control'].includes('must-revalidate'));
+  const etag = plain.headers['etag'];
+  assert.ok(etag, '静态资源应返回 ETag');
+  const revalidated = await request(app.port, 'GET', '/css/style.css', { headers: { 'If-None-Match': etag } });
+  assert.strictEqual(revalidated.status, 304);
+});
+
 test('未配置 Key 时 /api 返回 503 并附明确说明', async t => {
   const upstream = await startUpstream();
   const app = await startApp({ API_KEY: '', TARGET: `http://127.0.0.1:${upstream.port}` });
