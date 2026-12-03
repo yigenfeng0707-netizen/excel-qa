@@ -9,6 +9,11 @@ if(cfg.model)$('model').value=cfg.model;
 function saveCfg(){LS.save({model:$('model').value})}
 $('model').addEventListener('change',saveCfg);
 
+// 启动时从服务端同步默认模型（仅当用户未保存过偏好）
+try{fetch('/healthz').then(r=>r.ok?r.json():null).then(d=>{
+  if(d&&d.model&&!LS.load().model)$('model').value=d.model;
+}).catch(()=>{})}catch(e){}
+
 // 问答历史持久化：按 文件 + 工作表 归档，刷新后重新上传同文件可接续
 const HS={
   key:'excel_qa_history',

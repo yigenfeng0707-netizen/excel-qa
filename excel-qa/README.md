@@ -18,7 +18,7 @@
 ```bash
 cd excel-qa
 cp .env.example .env
-# 编辑 .env 填入 DASHSCOPE_API_KEY
+# 编辑 .env 填入 API_KEY
 docker compose up -d
 ```
 
@@ -30,14 +30,14 @@ docker compose up -d
 
 ```bash
 cd excel-qa
-DASHSCOPE_API_KEY=sk-xxxxxxxx npm start
+API_KEY=sk-xxxxxxxx npm start
 ```
 
 ## 环境变量
 
 | 变量 | 必填 | 默认值 | 说明 |
 | --- | --- | --- | --- |
-| `DASHSCOPE_API_KEY` | ✅ | — | 服务端 API Key；未配置时 `/api` 返回 503 |
+| `API_KEY` | ✅ | — | 服务端 API Key；未配置时 `/api` 返回 503 |
 | `TARGET` | | `https://dashscope.aliyuncs.com/compatible-mode/v1` | 任意 OpenAI 兼容上游 |
 | `MODEL` | | `qwen-max` | 前端未指定模型时的默认值 |
 | `PORT` | | `8787` | 监听端口 |
@@ -87,7 +87,7 @@ excel-qa/
 
 ## 常见问题
 
-- **提示「未配置 API Key（503）」**：部署者需设置环境变量 `DASHSCOPE_API_KEY` 后重启服务。
+- **提示「未配置 API Key（503）」**：部署者需设置环境变量 `API_KEY` 后重启服务。
 - **跨域(CORS)报错**：一体化部署后前端与 API 同源，不存在此问题；开发期分离调试时服务端已开放 OPTIONS 预检。
 - **大数据表**：样例行有约 8000 字符预算，超出时仅展示前 N 行，但会附上基于全部行的「全表统计」（各列最值/总和/均值/非空数、不同值数量），统计类问题不受截断影响。
 - **回答不准确**：只发送部分样例行时模型会说明「基于展示的样例数据」，请按需切换工作表或缩小表格范围。

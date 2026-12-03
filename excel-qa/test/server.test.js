@@ -81,18 +81,20 @@ const stop = thing => {
 
 test('healthz 返回 ok 与版本号', async t => {
   const upstream = await startUpstream();
-  const app = await startApp({ DASHSCOPE_API_KEY: 'sk-test', TARGET: `http://127.0.0.1:${upstream.port}` });
+  const app = await startApp({ API_KEY: 'sk-test', TARGET: `http://127.0.0.1:${upstream.port}` });
   t.after(() => { stop(app); stop(upstream); });
   const res = await request(app.port, 'GET', '/healthz');
   assert.strictEqual(res.status, 200);
   const json = JSON.parse(res.body);
   assert.strictEqual(json.status, 'ok');
   assert.ok(json.version, 'version 应存在');
+  assert.strictEqual(json.model, 'qwen-max', 'healthz 应暴露默认模型');
+  assert.strictEqual(json.upstream, 'configured', '已配置 key 时 upstream=configured');
 });
 
 test('静态文件托管：index 与 css 正常返回', async t => {
   const upstream = await startUpstream();
-  const app = await startApp({ DASHSCOPE_API_KEY: 'sk-test', TARGET: `http://127.0.0.1:${upstream.port}` });
+  const app = await startApp({ API_KEY: 'sk-test', TARGET: `http://127.0.0.1:${upstream.port}` });
   t.after(() => { stop(app); stop(upstream); });
   const index = await request(app.port, 'GET', '/');
   assert.strictEqual(index.status, 200);
@@ -105,7 +107,7 @@ test('静态文件托管：index 与 css 正常返回', async t => {
 
 test('未配置 Key 时 /api 返回 503 并附明确说明', async t => {
   const upstream = await startUpstream();
-  const app = await startApp({ DASHSCOPE_API_KEY: '', TARGET: `http://127.0.0.1:${upstream.port}` });
+  const app = await startApp({ API_KEY: '', TARGET: `http://127.0.0.1:${upstream.port}` });
   t.after(() => { stop(app); stop(upstream); });
   const res = await request(app.port, 'POST', '/api/chat/completions', {
     headers: { 'Content-Type': 'application/json' },
@@ -114,12 +116,12 @@ test('未配置 Key 时 /api 返回 503 并附明确说明', async t => {
   assert.strictEqual(res.status, 503);
   const json = JSON.parse(res.body);
   assert.strictEqual(json.error.type, 'api_key_not_configured');
-  assert.ok(json.error.message.includes('DASHSCOPE_API_KEY'));
+  assert.ok(json.error.message.includes('API_KEY'));
 });
 
 test('转发：注入服务端 Key、补默认模型、原样返回上游响应', async t => {
   const upstream = await startUpstream();
-  const app = await startApp({ DASHSCOPE_API_KEY: 'sk-test', TARGET: `http://127.0.0.1:${upstream.port}` });
+  const app = await startApp({ API_KEY: 'sk-test', TARGET: `http://127.0.0.1:${upstream.port}` });
   t.after(() => { stop(app); stop(upstream); });
   const res = await request(app.port, 'POST', '/api/chat/completions', {
     headers: { 'Content-Type': 'application/json', Authorization: 'Bearer FORGED' },
@@ -134,7 +136,7 @@ test('转发：注入服务端 Key、补默认模型、原样返回上游响应'
 
 test('转发保留请求体中指定的模型', async t => {
   const upstream = await startUpstream();
-  const app = await startApp({ DASHSCOPE_API_KEY: 'sk-test', TARGET: `http://127.0.0.1:${upstream.port}` });
+  const app = await startApp({ API_KEY: 'sk-test', TARGET: `http://127.0.0.1:${upstream.port}` });
   t.after(() => { stop(app); stop(upstream); });
   await request(app.port, 'POST', '/api/chat/completions', {
     headers: { 'Content-Type': 'application/json' },
@@ -145,7 +147,7 @@ test('转发保留请求体中指定的模型', async t => {
 
 test('流式：SSE 透传且 Content-Type 保持 text/event-stream', async t => {
   const upstream = await startUpstream('stream');
-  const app = await startApp({ DASHSCOPE_API_KEY: 'sk-test', TARGET: `http://127.0.0.1:${upstream.port}` });
+  const app = await startApp({ API_KEY: 'sk-test', TARGET: `http://127.0.0.1:${upstream.port}` });
   t.after(() => { stop(app); stop(upstream); });
   const res = await request(app.port, 'POST', '/api/chat/completions', {
     headers: { 'Content-Type': 'application/json' },
@@ -160,7 +162,7 @@ test('流式：SSE 透传且 Content-Type 保持 text/event-stream', async t => 
 
 test('非法 JSON 请求体返回 400', async t => {
   const upstream = await startUpstream();
-  const app = await startApp({ DASHSCOPE_API_KEY: 'sk-test', TARGET: `http://127.0.0.1:${upstream.port}` });
+  const app = await startApp({ API_KEY: 'sk-test', TARGET: `http://127.0.0.1:${upstream.port}` });
   t.after(() => { stop(app); stop(upstream); });
   const res = await request(app.port, 'POST', '/api/chat/completions', {
     headers: { 'Content-Type': 'application/json' },
@@ -171,7 +173,7 @@ test('非法 JSON 请求体返回 400', async t => {
 
 test('超大请求体返回 413', async t => {
   const upstream = await startUpstream();
-  const app = await startApp({ DASHSCOPE_API_KEY: 'sk-test', TARGET: `http://127.0.0.1:${upstream.port}`, MAX_BODY_MB: '1' });
+  const app = await startApp({ API_KEY: 'sk-test', TARGET: `http://127.0.0.1:${upstream.port}`, MAX_BODY_MB: '1' });
   t.after(() => { stop(app); stop(upstream); });
   const res = await request(app.port, 'POST', '/api/chat/completions', {
     headers: { 'Content-Type': 'application/json' },
@@ -182,7 +184,7 @@ test('超大请求体返回 413', async t => {
 
 test('限流：超出每分钟配额后返回 429', async t => {
   const upstream = await startUpstream();
-  const app = await startApp({ DASHSCOPE_API_KEY: 'sk-test', TARGET: `http://127.0.0.1:${upstream.port}`, RATE_LIMIT: '3' });
+  const app = await startApp({ API_KEY: 'sk-test', TARGET: `http://127.0.0.1:${upstream.port}`, RATE_LIMIT: '3' });
   t.after(() => { stop(app); stop(upstream); });
   for (let i = 0; i < 3; i++) {
     const res = await request(app.port, 'POST', '/api/chat/completions', {
@@ -200,7 +202,7 @@ test('限流：超出每分钟配额后返回 429', async t => {
 
 test('未知 POST 路径返回 404', async t => {
   const upstream = await startUpstream();
-  const app = await startApp({ DASHSCOPE_API_KEY: 'sk-test', TARGET: `http://127.0.0.1:${upstream.port}` });
+  const app = await startApp({ API_KEY: 'sk-test', TARGET: `http://127.0.0.1:${upstream.port}` });
   t.after(() => { stop(app); stop(upstream); });
   const res = await request(app.port, 'POST', '/api/other', { body: '{}' });
   assert.strictEqual(res.status, 404);
@@ -209,7 +211,7 @@ test('未知 POST 路径返回 404', async t => {
 test('上游不可达时返回 502', async t => {
   const upstream = await startUpstream();
   // 用一个未被监听的端口冒充上游
-  const app = await startApp({ DASHSCOPE_API_KEY: 'sk-test', TARGET: 'http://127.0.0.1:9' });
+  const app = await startApp({ API_KEY: 'sk-test', TARGET: 'http://127.0.0.1:9' });
   t.after(() => { stop(app); stop(upstream); });
   const res = await request(app.port, 'POST', '/api/chat/completions', {
     headers: { 'Content-Type': 'application/json' },

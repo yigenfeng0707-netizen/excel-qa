@@ -5,8 +5,8 @@
 // 环境变量:
 //   PORT             监听端口（默认 8787）
 //   HOST             监听地址（默认 0.0.0.0；本机调试可改 127.0.0.1）
-//   TARGET           上游 OpenAI 兼容地址（默认 DashScope）
-//   DASHSCOPE_API_KEY  服务端 API Key（不配置则 /api 返回 503）
+//   TARGET           上游 OpenAI 兼容地址（默认 DashScope，可填任意兼容上游）
+//   API_KEY          服务端 API Key（不配置则 /api 返回 503）
 //   MODEL            前端未指定模型时的默认值（默认 qwen-max）
 //   MAX_BODY_MB      请求体上限（默认 2）
 //   RATE_LIMIT       每 IP 每分钟最大请求数（默认 60）
@@ -23,7 +23,7 @@ const ROOT = path.join(__dirname, '..', 'public');
 const PORT = Number(process.env.PORT) || 8787;
 const HOST = process.env.HOST || '0.0.0.0';
 const TARGET = (process.env.TARGET || 'https://dashscope.aliyuncs.com/compatible-mode/v1').replace(/\/+$/, '');
-const API_KEY = process.env.DASHSCOPE_API_KEY || '';
+const API_KEY = process.env.API_KEY || '';
 const DEFAULT_MODEL = process.env.MODEL || 'qwen-max';
 const MAX_BODY = (Number(process.env.MAX_BODY_MB) || 2) * 1024 * 1024;
 const RATE_LIMIT = Number(process.env.RATE_LIMIT) || 60;
@@ -130,7 +130,7 @@ function readBody(req, res, maxBytes, cb) {
 // ---- 转发到上游 OpenAI 兼容接口，始终注入服务端 Key；流式 pipe 透传 ----
 function forwardChat(res, bodyBuffer) {
   if (!API_KEY) {
-    return sendError(res, 503, '管理员未配置 API Key（DASHSCOPE_API_KEY），请联系部署者', 'api_key_not_configured');
+    return sendError(res, 503, '管理员未配置 API Key（环境变量 API_KEY），请联系部署者', 'api_key_not_configured');
   }
   let payload;
   try {
@@ -199,7 +199,8 @@ const server = http.createServer((req, res) => {
   const pathname = String(req.url).split('?')[0];
 
   if (pathname === '/healthz' && req.method === 'GET') {
-    return sendJson(res, 200, { status: 'ok', version: VERSION });
+    // 暴露默认模型，供前端启动时同步
+    return sendJson(res, 200, { status: 'ok', version: VERSION, model: DEFAULT_MODEL, upstream: API_KEY ? 'configured' : 'missing' });
   }
 
   if (pathname === '/api/chat/completions' && req.method === 'POST') {
