@@ -10,6 +10,7 @@
 //   MODEL            前端未指定模型时的默认值（默认 qwen-max）
 //   MAX_BODY_MB      请求体上限（默认 2）
 //   RATE_LIMIT       每 IP 每分钟最大请求数（默认 60）
+//   FRAME_ANCESTORS  允许 iframe 嵌入的父页面来源（默认 'self'；魔搭创空间需设为 'self https://www.modelscope.cn'）
 
 const http = require('http');
 const https = require('https');
@@ -29,6 +30,8 @@ const API_KEY = process.env.API_KEY || '';
 const DEFAULT_MODEL = process.env.MODEL || 'qwen-max';
 const MAX_BODY = (Number(process.env.MAX_BODY_MB) || 2) * 1024 * 1024;
 const RATE_LIMIT = Number(process.env.RATE_LIMIT) || 60;
+// 默认可自嵌；部署在魔搭等平台的 iframe 中时，用 FRAME_ANCESTORS 显式放行父域
+const FRAME_ANCESTORS = process.env.FRAME_ANCESTORS || "'self'";
 const UPSTREAM_TIMEOUT_MS = 30000;
 const SHUTDOWN_FORCE_MS = 5000;
 
@@ -80,7 +83,9 @@ function sendError(res, status, message, type) {
 
 function securityHeaders(res) {
   res.setHeader('X-Content-Type-Options', 'nosniff');
-  res.setHeader('X-Frame-Options', 'SAMEORIGIN');
+  // 用 CSP frame-ancestors 取代 X-Frame-Options：后者不支持多域白名单，
+  // 会连自家页面嵌自家应用都拦掉（魔搭创空间宿主即为此例）
+  res.setHeader('Content-Security-Policy', `frame-ancestors ${FRAME_ANCESTORS}`);
   res.setHeader('Referrer-Policy', 'no-referrer');
 }
 

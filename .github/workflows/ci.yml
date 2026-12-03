@@ -82,7 +82,7 @@ jobs:
             -d "{\"key\":\"API_KEY\",\"value\":\"$API_KEY\"}"
           # TARGET/MODEL 仅在缺失时补齐，不覆盖 Studio 里已有的设置
           EXISTING=$(curl -sf "$API/variables" -H "Authorization: Bearer $MODELSCOPE_TOKEN")
-          for kv in "TARGET=https://api.stepfun.com/step_plan/v1" "MODEL=step-3.7-flash"; do
+          for kv in "TARGET=https://api.stepfun.com/step_plan/v1" "MODEL=step-3.7-flash" "FRAME_ANCESTORS='self' https://www.modelscope.cn https://modelscope.cn"; do
             k="${kv%%=*}"; v="${kv#*=}"
             echo "$EXISTING" | grep -q "\"key\":\"$k\"" || \
             curl -sf -X POST "$API/variables" \

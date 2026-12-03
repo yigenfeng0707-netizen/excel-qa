@@ -44,6 +44,7 @@ API_KEY=sk-xxxxxxxx npm start
 | `HOST` | | `0.0.0.0` | 监听地址；纯本机调试可设 `127.0.0.1` |
 | `MAX_BODY_MB` | | `2` | 单次请求体上限，超出返回 413 |
 | `RATE_LIMIT` | | `60` | 每 IP 每分钟请求数，超出返回 429 |
+| `FRAME_ANCESTORS` | | `'self'` | CSP `frame-ancestors` 允许嵌入的来源；部署在魔搭创空间等平台 iframe 中需设为 `'self' https://www.modelscope.cn`，否则显示「拒绝了我们的连接请求」 |
 
 Key 获取：[百炼控制台](https://bailian.console.aliyun.com) → API-KEY → 创建。
 
