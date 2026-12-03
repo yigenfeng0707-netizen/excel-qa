@@ -73,6 +73,10 @@ jobs:
         run: |
           set -e
           API="https://www.modelscope.cn/openapi/v1/studios/${MODELSCOPE_STUDIO}"
+          # PUT 幂等更新；若 key 不存在再尝试 POST 新增
+          curl -sf -X PUT "$API/secrets" \
+            -H "Authorization: Bearer $MODELSCOPE_TOKEN" -H "Content-Type: application/json" \
+            -d "{\"key\":\"API_KEY\",\"value\":\"$API_KEY\"}" || \
           curl -sf -X POST "$API/secrets" \
             -H "Authorization: Bearer $MODELSCOPE_TOKEN" -H "Content-Type: application/json" \
             -d "{\"key\":\"API_KEY\",\"value\":\"$API_KEY\"}"
