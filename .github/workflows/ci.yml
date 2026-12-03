@@ -6,6 +6,9 @@ on:
   pull_request:
     branches: [main]
 
+env:
+  MODELSCOPE_STUDIO: gsym236998/excel-qa
+
 jobs:
   test:
     runs-on: ubuntu-latest
@@ -31,3 +34,62 @@ jobs:
       - name: 构建镜像（验证可构建，不推送）
         working-directory: excel-qa
         run: docker build -t excel-qa:ci .
+
+  # 部署到魔搭创空间（Docker 环境）：仅 push 到 main 且测试/构建全过后执行
+  deploy:
+    runs-on: ubuntu-latest
+    needs: [test, docker]
+    if: github.event_name == 'push'
+    steps:
+      - uses: actions/checkout@v4
+      - name: 同步代码到 Studio（Dockerfile 端口改 7860）
+        env:
+          MODELSCOPE_TOKEN: ${{ secrets.MODELSCOPE_TOKEN }}
+        run: |
+          set -e
+          SHA=$(git rev-parse --short HEAD)
+          rm -rf space && mkdir space
+          cp -r excel-qa/server excel-qa/public space/
+          cp excel-qa/package.json excel-qa/README.md excel-qa/Dockerfile space/
+          sed -i 's/PORT=8787/PORT=7860/; s/EXPOSE 8787/EXPOSE 7860/; s|http://127.0.0.1:8787/healthz|http://127.0.0.1:7860/healthz|g' space/Dockerfile
+          cd space
+          git init -q -b master
+          git config user.email deploy@excel-qa.local
+          git config user.name "excel-qa deploy"
+          git add -A
+          git commit -qm "Deploy excel-qa $SHA" || true
+          git remote add origin "https://oauth2:${MODELSCOPE_TOKEN}@www.modelscope.cn/studios/${MODELSCOPE_STUDIO}.git"
+          git fetch -q origin master || true
+          if git rev-parse -q --verify origin/master; then
+            git merge -q origin/master --allow-unrelated-histories -m "Merge remote" || {
+              git checkout --ours . && git add -A && git commit -qm "Resolve conflicts, keep local version"
+            }
+          fi
+          git push -u origin master
+      - name: 配置 Secret 与运行时变量（幂等）
+        env:
+          MODELSCOPE_TOKEN: ${{ secrets.MODELSCOPE_TOKEN }}
+          API_KEY: ${{ secrets.API_KEY }}
+        run: |
+          set -e
+          API="https://www.modelscope.cn/openapi/v1/studios/${MODELSCOPE_STUDIO}"
+          curl -sf -X POST "$API/secrets" \
+            -H "Authorization: Bearer $MODELSCOPE_TOKEN" -H "Content-Type: application/json" \
+            -d "{\"key\":\"API_KEY\",\"value\":\"$API_KEY\"}"
+          # TARGET/MODEL 仅在缺失时补齐，不覆盖 Studio 里已有的设置
+          EXISTING=$(curl -sf "$API/variables" -H "Authorization: Bearer $MODELSCOPE_TOKEN")
+          for kv in "TARGET=https://api.stepfun.com/step_plan/v1" "MODEL=step-3.7-flash"; do
+            k="${kv%%=*}"; v="${kv#*=}"
+            echo "$EXISTING" | grep -q "\"key\":\"$k\"" || \
+            curl -sf -X POST "$API/variables" \
+              -H "Authorization: Bearer $MODELSCOPE_TOKEN" -H "Content-Type: application/json" \
+              -d "{\"key\":\"$k\",\"value\":\"$v\"}"
+          done
+      - name: 触发部署并等待构建
+        env:
+          MODELSCOPE_TOKEN: ${{ secrets.MODELSCOPE_TOKEN }}
+        run: |
+          set -e
+          API="https://www.modelscope.cn/openapi/v1/studios/${MODELSCOPE_STUDIO}"
+          curl -sf -X POST "$API/deploy" -H "Authorization: Bearer $MODELSCOPE_TOKEN"
+          echo "已触发部署：https://www.modelscope.cn/studios/${MODELSCOPE_STUDIO}"
